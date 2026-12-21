@@ -22,14 +22,21 @@ export function isUniform(sets: readonly SetData[]): boolean {
 /**
  * Uniform sets → "3 × 12 @ 100 kg".
  * Mixed sets → "90×6, 85×8 kg".
+ * Bodyweight exercises without added weight → "3 × 8 @ BW".
  */
-export function summarizeSets(sets: readonly SetData[], options: { perHand?: boolean } = {}): string {
+export function summarizeSets(
+  sets: readonly SetData[],
+  options: { perHand?: boolean; bodyweight?: boolean } = {},
+): string {
   if (sets.length === 0) return '';
   const unit = options.perHand ? 'kg (per hand)' : 'kg';
+  const weight = (kg: number) => (options.bodyweight && kg === 0 ? 'BW' : formatKg(kg));
   if (isUniform(sets)) {
-    return `${sets.length} × ${sets[0].reps} @ ${formatKg(sets[0].weightKg)} ${unit}`;
+    const load = options.bodyweight && sets[0].weightKg === 0 ? 'BW' : `${formatKg(sets[0].weightKg)} ${unit}`;
+    return `${sets.length} × ${sets[0].reps} @ ${load}`;
   }
-  return `${sets.map((set) => `${formatKg(set.weightKg)}×${set.reps}`).join(', ')} ${unit}`;
+  const allBodyweight = options.bodyweight && sets.every((set) => set.weightKg === 0);
+  return `${sets.map((set) => `${weight(set.weightKg)}×${set.reps}`).join(', ')}${allBodyweight ? '' : ` ${unit}`}`;
 }
 
 /** Throws `InvalidSetsError` on bad input; returns the sets with weights rounded to 0.01 kg. */

@@ -19,6 +19,43 @@ export function isLocalDate(value: string): value is LocalDate {
   return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
 }
 
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Local midnight of a `YYYY-MM-DD` date. */
+export function fromLocalDate(value: LocalDate): Date {
+  const [y, m, d] = value.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** "Mon, Dec 21" */
+export function formatDay(value: LocalDate): string {
+  const date = fromLocalDate(value);
+  return `${WEEKDAYS[date.getDay()].slice(0, 3)}, ${MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+/** "Dec 14" */
+export function formatShortDay(value: LocalDate): string {
+  const date = fromLocalDate(value);
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+/** "Monday" */
+export function weekdayName(value: LocalDate): string {
+  return WEEKDAYS[fromLocalDate(value).getDay()];
+}
+
+export function addDays(value: LocalDate, days: number): LocalDate {
+  const date = fromLocalDate(value);
+  date.setDate(date.getDate() + days);
+  return toLocalDate(date);
+}
+
+/** "December 2026" */
+export function formatMonth(year: number, month: number): string {
+  return `${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][month - 1]} ${year}`;
+}
+
 /** First and last day of a month, `month` is 1–12. */
 export function monthRange(year: number, month: number): { from: LocalDate; to: LocalDate } {
   return {

@@ -1,5 +1,7 @@
-# Notes (kept local only)
+# Notes and design exports (kept local only)
 *.md
+stitch_*/
+design/
 
 # dependencies
 node_modules/
