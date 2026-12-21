@@ -1,10 +1,11 @@
 import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 
 import { createDayLabel, createWorkoutType } from '../../db/catalog';
 import { DuplicateNameError } from '../../db/errors';
 import { setPlan, setPlanItemSkipped } from '../../db/plans';
+import { loadSampleHistory } from '../../db/sample';
 import { SUGGESTED_DAY_LABELS } from '../../db/seed';
 import { createSession } from '../../db/sessions';
 import { lastTypeForLabel } from '../../db/suggestions';
@@ -85,19 +86,12 @@ function StartPanel({
   onCancel?: () => void;
 }) {
   const { db, changed } = useDb();
-  const [labelId, setLabelId] = useState<number | null>(null);
-  const [typeId, setTypeId] = useState<number | null>(null);
-  const [initialized, setInitialized] = useState(false);
+  // Until the user picks, the chips follow the suggestion (same weekday last week).
+  const [pickedLabel, setLabelId] = useState<number | null>(null);
+  const [pickedType, setTypeId] = useState<number | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (initialized) return;
-    if (basics.suggestion) {
-      setLabelId(basics.suggestion.dayLabelId);
-      setTypeId(basics.suggestion.workoutTypeId);
-    }
-    setInitialized(true);
-  }, [basics.suggestion, initialized]);
+  const labelId = pickedLabel ?? basics.suggestion?.dayLabelId ?? null;
+  const typeId = pickedType !== undefined ? pickedType : (basics.suggestion?.workoutTypeId ?? null);
 
   const scope = labelId === null ? null : { dayLabelId: labelId, workoutTypeId: typeId };
   const { data: startData } = useData((d) => (scope ? loadStart(d, date, scope) : Promise.resolve(null)), [date, labelId, typeId]);
@@ -269,6 +263,16 @@ function StartPanel({
         <Text variant="bodyMd" color="onSurfaceVariant">
           Your data stays on this iPhone. Back it up anytime in Settings.
         </Text>
+      ) : null}
+      {__DEV__ && firstLaunch ? (
+        <Button
+          kind="secondary"
+          label="Load sample history (dev only)"
+          onPress={async () => {
+            await loadSampleHistory(db, date);
+            changed();
+          }}
+        />
       ) : null}
     </Screen>
   );
