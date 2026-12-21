@@ -6,7 +6,7 @@ export const DEFAULT_WEIGHT_STEP_KG: Record<Equipment, number> = {
   machine: 5,
   cable: 2.5,
   bodyweight: 2.5,
-  other: 2.5,
+  other: 1,
 };
 
 export const MAX_WEIGHT_KG = 1000;
@@ -34,8 +34,12 @@ export function roundKg(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export function weightStepFor(exercise: { equipment: Equipment; weightStepKg: number | null }): number {
-  return exercise.weightStepKg ?? DEFAULT_WEIGHT_STEP_KG[exercise.equipment];
+/** Exercise override, else the step chosen in Settings for its equipment. */
+export function weightStepFor(
+  exercise: { equipment: Equipment; weightStepKg: number | null },
+  stepSizes: Record<Equipment, number> = DEFAULT_WEIGHT_STEP_KG,
+): number {
+  return exercise.weightStepKg ?? stepSizes[exercise.equipment];
 }
 
 export function stepWeight(currentKg: number, stepKg: number, direction: 1 | -1): number {

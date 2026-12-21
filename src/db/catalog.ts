@@ -320,6 +320,36 @@ export async function mergeExercises(db: Db, sourceId: number, targetId: number)
       await db.runAsync('DELETE FROM entries WHERE id = ?', [source_entry]);
     }
     await db.runAsync('UPDATE entries SET exercise_id = ? WHERE exercise_id = ?', [targetId, sourceId]);
+    // Checklists that had both keep the target's row; the rest move over.
+    await db.runAsync('UPDATE OR IGNORE planned_exercises SET exercise_id = ? WHERE exercise_id = ?', [
+      targetId,
+      sourceId,
+    ]);
+    // The old name keeps working in search.
+    await db.runAsync('UPDATE OR IGNORE exercise_aliases SET exercise_id = ? WHERE exercise_id = ?', [targetId, sourceId]);
+    await db.runAsync(
+      'INSERT OR IGNORE INTO exercise_aliases (exercise_id, alias) SELECT ?, name FROM exercises WHERE id = ?',
+      [targetId, sourceId],
+    );
     await db.runAsync('DELETE FROM exercises WHERE id = ?', [sourceId]);
   });
+}
+
+export interface SearchableExercise extends Exercise {
+  aliases: string[];
+}
+
+/** Exercises with their aliases, for `searchExercises` / `findSimilar`. */
+export async function listSearchableExercises(
+  db: Db,
+  options: { includeArchived?: boolean } = {},
+): Promise<SearchableExercise[]> {
+  const exercises = await listExercises(db, options);
+  const rows = await db.getAllAsync<{ exercise_id: number; alias: string }>(
+    'SELECT exercise_id, alias FROM exercise_aliases ORDER BY alias',
+    [],
+  );
+  const aliases = new Map<number, string[]>();
+  for (const row of rows) aliases.set(row.exercise_id, [...(aliases.get(row.exercise_id) ?? []), row.alias]);
+  return exercises.map((exercise) => ({ ...exercise, aliases: aliases.get(exercise.id) ?? [] }));
 }

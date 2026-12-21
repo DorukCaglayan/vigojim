@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import initSqlJs, { type SqlJsStatic } from 'sql.js';
 
+import { createDayLabel } from '../db/catalog';
 import { initDatabase } from '../db/migrations';
 import type { Db, SqlValue } from '../db/types';
 
@@ -65,4 +66,13 @@ export async function createTestDb(): Promise<Db> {
   const db = await createRawTestDb();
   await initDatabase(db);
   return db;
+}
+
+/** The labels the tests use; a fresh app has none until the first save. */
+export async function createTestLabels(db: Db): Promise<Record<'legDay' | 'chestDay' | 'backDay', number>> {
+  const ids = [];
+  for (const name of ['Leg Day', 'Chest + Forearms', 'Back + Biceps']) {
+    ids.push((await createDayLabel(db, name)).id);
+  }
+  return { legDay: ids[0], chestDay: ids[1], backDay: ids[2] };
 }

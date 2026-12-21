@@ -1,13 +1,15 @@
 import { InvalidSetsError, expandUniform } from '../domain/sets';
-import { createTestDb } from '../test-utils/sqljs-db';
-import { listDayLabels, listExercises, listWorkoutTypes } from './catalog';
+import { createTestDb, createTestLabels } from '../test-utils/sqljs-db';
+import { listExercises, listWorkoutTypes } from './catalog';
 import { NotFoundError } from './errors';
 import {
   createSession,
   deleteEntry,
   deleteSession,
   getSession,
+  lastActivity,
   listSessionsOnDate,
+  moveEntry,
   restoreEntry,
   restoreSession,
   saveEntry,
@@ -22,7 +24,7 @@ let ex: Record<string, number>;
 
 beforeEach(async () => {
   db = await createTestDb();
-  legDay = (await listDayLabels(db)).find((l) => l.name === 'Leg Day')!.id;
+  ({ legDay } = await createTestLabels(db));
   strength = (await listWorkoutTypes(db)).find((t) => t.name === 'Strength')!.id;
   ex = Object.fromEntries((await listExercises(db)).map((e) => [e.name, e.id]));
 });
@@ -152,5 +154,51 @@ describe('undo', () => {
       id: 0,
       entries: before.entries.map((e) => ({ ...e, id: 0 })),
     });
+  });
+});
+
+describe('moveEntry', () => {
+  it('moves an entry logged under the wrong exercise', async () => {
+    const session = await newSession();
+    const entry = await saveEntry(db, session.id, ex['Hack Squat'], expandUniform(3, 12, 100));
+    expect(await moveEntry(db, entry, ex['Leg Press'])).toBe(entry);
+    expect((await getSession(db, session.id)).entries.map((e) => e.exerciseName)).toEqual(['Leg Press']);
+  });
+
+  it('appends to the target when the session already has it', async () => {
+    const session = await newSession();
+    const target = await saveEntry(db, session.id, ex['Leg Press'], [{ weightKg: 100, reps: 12 }]);
+    const wrong = await saveEntry(db, session.id, ex['Hack Squat'], [{ weightKg: 100, reps: 10 }]);
+    expect(await moveEntry(db, wrong, ex['Leg Press'])).toBe(target);
+    const detail = await getSession(db, session.id);
+    expect(detail.entries).toHaveLength(1);
+    expect(detail.entries[0].sets).toEqual([
+      { weightKg: 100, reps: 12 },
+      { weightKg: 100, reps: 10 },
+    ]);
+  });
+});
+
+describe('lastActivity', () => {
+  it('returns the most recently edited session with something saved', async () => {
+    expect(await lastActivity(db)).toBeNull();
+    const older = await newSession('2026-12-20');
+    await saveEntry(db, older.id, ex['Squat'], expandUniform(3, 5, 100));
+    const empty = await newSession('2026-12-21');
+    expect((await lastActivity(db))?.sessionId).toBe(older.id);
+
+    await saveEntry(db, empty.id, ex['Squat'], expandUniform(3, 5, 100));
+    // Make the order unambiguous regardless of clock resolution.
+    await db.runAsync("UPDATE sessions SET updated_at = '2026-12-21T20:00:00.000Z' WHERE id = ?", [empty.id]);
+    await db.runAsync("UPDATE sessions SET updated_at = '2026-12-20T20:00:00.000Z' WHERE id = ?", [older.id]);
+    expect(await lastActivity(db)).toMatchObject({ sessionId: empty.id, date: '2026-12-21' });
+  });
+
+  it('saving an entry touches updated_at', async () => {
+    const session = await newSession();
+    await db.runAsync("UPDATE sessions SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?", [session.id]);
+    await saveEntry(db, session.id, ex['Squat'], expandUniform(3, 5, 100));
+    const row = await db.getFirstAsync<{ updated_at: string }>('SELECT updated_at FROM sessions WHERE id = ?', [session.id]);
+    expect(row!.updated_at > '2000-01-01T00:00:00.000Z').toBe(true);
   });
 });

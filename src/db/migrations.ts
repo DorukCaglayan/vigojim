@@ -1,4 +1,4 @@
-import { DEFAULT_DAY_LABELS, DEFAULT_WORKOUT_TYPES, LABEL_COLORS, PRESET_EXERCISES } from './seed';
+import { DEFAULT_WORKOUT_TYPES, PRESET_ALIASES, PRESET_EXERCISES } from './seed';
 import type { Db } from './types';
 
 type Migration = (db: Db) => Promise<void>;
@@ -39,12 +39,20 @@ const MIGRATIONS: Migration[] = [
         archived INTEGER NOT NULL DEFAULT 0
       );
 
+      CREATE TABLE exercise_aliases (
+        id INTEGER PRIMARY KEY,
+        exercise_id INTEGER NOT NULL REFERENCES exercises(id) ON DELETE CASCADE,
+        alias TEXT NOT NULL COLLATE NOCASE,
+        UNIQUE (exercise_id, alias)
+      );
+
       CREATE TABLE sessions (
         id INTEGER PRIMARY KEY,
         date TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
         day_label_id INTEGER NOT NULL REFERENCES day_labels(id) ON DELETE RESTRICT,
         workout_type_id INTEGER REFERENCES workout_types(id) ON DELETE RESTRICT,
-        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       );
       CREATE INDEX sessions_scope ON sessions(day_label_id, workout_type_id, date);
       CREATE INDEX sessions_date ON sessions(date);
@@ -66,15 +74,24 @@ const MIGRATIONS: Migration[] = [
         reps INTEGER NOT NULL CHECK (reps > 0),
         UNIQUE (entry_id, position)
       );
+
+      -- "Load last Leg Day · Strength" checklist. Kept in the database so it
+      -- survives the app being closed between exercises.
+      CREATE TABLE planned_exercises (
+        session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        exercise_id INTEGER NOT NULL REFERENCES exercises(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        PRIMARY KEY (session_id, exercise_id)
+      );
+
+      CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
 
-    for (const [i, name] of DEFAULT_DAY_LABELS.entries()) {
-      await db.runAsync('INSERT INTO day_labels (name, color, sort_order) VALUES (?, ?, ?)', [
-        name,
-        LABEL_COLORS[i % LABEL_COLORS.length],
-        i,
-      ]);
-    }
     for (const [i, name] of DEFAULT_WORKOUT_TYPES.entries()) {
       await db.runAsync('INSERT INTO workout_types (name, sort_order) VALUES (?, ?)', [name, i]);
     }
@@ -82,6 +99,12 @@ const MIGRATIONS: Migration[] = [
       await db.runAsync(
         'INSERT INTO exercises (name, muscle_group, equipment, per_hand) VALUES (?, ?, ?, ?)',
         [name, muscleGroup, equipment, (perHand ?? equipment === 'dumbbell') ? 1 : 0],
+      );
+    }
+    for (const [name, alias] of PRESET_ALIASES) {
+      await db.runAsync(
+        'INSERT INTO exercise_aliases (exercise_id, alias) SELECT id, ? FROM exercises WHERE name = ?',
+        [alias, name],
       );
     }
   },

@@ -1,5 +1,5 @@
 import { expandUniform } from '../domain/sets';
-import { createTestDb } from '../test-utils/sqljs-db';
+import { createTestDb, createTestLabels } from '../test-utils/sqljs-db';
 import {
   createDayLabel,
   createExercise,
@@ -10,6 +10,7 @@ import {
   getExercise,
   listDayLabels,
   listExercises,
+  listSearchableExercises,
   listWorkoutTypes,
   mergeDayLabels,
   mergeExercises,
@@ -20,12 +21,27 @@ import {
 } from './catalog';
 import { DuplicateNameError } from './errors';
 import { findLastTime } from './history';
+import { getPlan, setPlan } from './plans';
+import { LABEL_COLORS } from './seed';
 import { createSession, getSession, saveEntry } from './sessions';
 import type { Db } from './types';
 
 let db: Db;
 beforeEach(async () => {
   db = await createTestDb();
+});
+
+describe('fresh database', () => {
+  it('has no day labels until the user creates one', async () => {
+    expect(await listDayLabels(db)).toEqual([]);
+  });
+
+  it('gives labels distinct colors, never the verdict green or amber', async () => {
+    await createTestLabels(db);
+    const colors = (await listDayLabels(db)).map((l) => l.color);
+    expect(new Set(colors).size).toBe(colors.length);
+    for (const color of LABEL_COLORS) expect(['#4ADE80', '#FBBF24']).not.toContain(color);
+  });
 });
 
 const byName = async (name: string) => (await listExercises(db, { includeArchived: true })).find((e) => e.name === name)!;
@@ -41,6 +57,10 @@ describe('normalizeName', () => {
 });
 
 describe('day labels', () => {
+  beforeEach(async () => {
+    await createTestLabels(db);
+  });
+
   it('rejects case-insensitive duplicates', async () => {
     await expect(createDayLabel(db, 'leg day')).rejects.toThrow(DuplicateNameError);
     await expect(createDayLabel(db, '  LEG   DAY ')).rejects.toThrow(DuplicateNameError);
@@ -54,12 +74,12 @@ describe('day labels', () => {
   });
 
   it('deleting a used label archives it and keeps its history; an unused one is deleted', async () => {
-    const [legDay, , , shoulders] = await listDayLabels(db);
+    const [legDay, , backDay] = await listDayLabels(db);
     await createSession(db, { date: '2026-12-21', dayLabelId: legDay.id, workoutTypeId: null });
 
     expect(await deleteDayLabel(db, legDay.id)).toBe('archived');
-    expect(await deleteDayLabel(db, shoulders.id)).toBe('deleted');
-    expect((await listDayLabels(db)).map((l) => l.name)).toEqual(['Chest + Forearms', 'Back + Biceps']);
+    expect(await deleteDayLabel(db, backDay.id)).toBe('deleted');
+    expect((await listDayLabels(db)).map((l) => l.name)).toEqual(['Chest + Forearms']);
     expect((await listDayLabels(db, { includeArchived: true })).find((l) => l.id === legDay.id)?.archived).toBe(true);
   });
 
@@ -94,12 +114,12 @@ describe('workout types', () => {
   });
 
   it('create, merge and delete behave like day labels', async () => {
-    const [legDay] = await listDayLabels(db);
+    const { legDay } = await createTestLabels(db);
     const [strength] = await listWorkoutTypes(db);
     const heavy = await createWorkoutType(db, 'Heavy');
     await expect(createWorkoutType(db, 'heavy')).rejects.toThrow(DuplicateNameError);
 
-    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay.id, workoutTypeId: heavy.id });
+    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: heavy.id });
     await mergeWorkoutTypes(db, heavy.id, strength.id);
     expect((await getSession(db, session.id)).workoutTypeName).toBe('Strength');
 
@@ -132,9 +152,9 @@ describe('exercises', () => {
   });
 
   it('deleting a used exercise archives it', async () => {
-    const [legDay] = await listDayLabels(db);
+    const { legDay } = await createTestLabels(db);
     const legPress = await byName('Leg Press');
-    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay.id, workoutTypeId: null });
+    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: null });
     await saveEntry(db, session.id, legPress.id, expandUniform(3, 12, 100));
 
     expect(await deleteExercise(db, legPress.id)).toBe('archived');
@@ -144,19 +164,20 @@ describe('exercises', () => {
   });
 
   it('merge moves history; when a session has both, sets are appended in order', async () => {
-    const [legDay] = await listDayLabels(db);
+    const { legDay } = await createTestLabels(db);
     const legPress = await byName('Leg Press');
     const drift = await createExercise(db, { name: 'Leg Press Machine', muscleGroup: 'Quads', equipment: 'machine' });
 
-    const both = await createSession(db, { date: '2026-12-14', dayLabelId: legDay.id, workoutTypeId: null });
+    const both = await createSession(db, { date: '2026-12-14', dayLabelId: legDay, workoutTypeId: null });
     await saveEntry(db, both.id, legPress.id, [{ weightKg: 100, reps: 12 }]);
     await saveEntry(db, both.id, drift.id, [
       { weightKg: 110, reps: 10 },
       { weightKg: 110, reps: 8 },
     ]);
-    const onlyDrift = await createSession(db, { date: '2026-12-07', dayLabelId: legDay.id, workoutTypeId: null });
+    const onlyDrift = await createSession(db, { date: '2026-12-07', dayLabelId: legDay, workoutTypeId: null });
     await saveEntry(db, onlyDrift.id, drift.id, expandUniform(3, 12, 95));
 
+    await setPlan(db, both.id, [drift.id, legPress.id]);
     await mergeExercises(db, drift.id, legPress.id);
 
     const merged = await getSession(db, both.id);
@@ -170,5 +191,14 @@ describe('exercises', () => {
     expect(await listExercises(db, { includeArchived: true })).not.toContainEqual(
       expect.objectContaining({ id: drift.id }),
     );
+    // The old name still finds it, and the checklist keeps one row.
+    expect((await listSearchableExercises(db)).find((e) => e.id === legPress.id)?.aliases).toContain('Leg Press Machine');
+    expect((await getPlan(db, both.id)).map((p) => p.exerciseName)).toEqual(['Leg Press']);
+  });
+
+  it('ships gym shorthand as aliases', async () => {
+    const searchable = await listSearchableExercises(db);
+    expect(searchable.find((e) => e.name === 'Romanian Deadlift')?.aliases).toContain('RDL');
+    expect(searchable.find((e) => e.name === 'Overhead Press')?.aliases).toEqual(['Military Press', 'OHP']);
   });
 });

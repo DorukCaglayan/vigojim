@@ -38,6 +38,13 @@ interface SessionRow {
   date: string;
   day_label_id: number;
   workout_type_id: number | null;
+  updated_at: string;
+}
+
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+async function touchSession(db: Db, sessionId: number): Promise<void> {
+  await db.runAsync(`UPDATE sessions SET updated_at = ${NOW} WHERE id = ?`, [sessionId]);
 }
 
 function assertDate(date: string): asserts date is LocalDate {
@@ -66,12 +73,10 @@ export async function updateSession(
     workoutTypeId: patch.workoutTypeId === undefined ? row.workout_type_id : patch.workoutTypeId,
   };
   assertDate(next.date);
-  await db.runAsync('UPDATE sessions SET date = ?, day_label_id = ?, workout_type_id = ? WHERE id = ?', [
-    next.date,
-    next.dayLabelId,
-    next.workoutTypeId,
-    id,
-  ]);
+  await db.runAsync(
+    `UPDATE sessions SET date = ?, day_label_id = ?, workout_type_id = ?, updated_at = ${NOW} WHERE id = ?`,
+    [next.date, next.dayLabelId, next.workoutTypeId, id],
+  );
   return next;
 }
 
@@ -165,19 +170,53 @@ export async function saveEntry(
       entryId = result.lastInsertRowId;
     }
     await insertSets(db, entryId, normalized);
+    await touchSession(db, sessionId);
   });
   return entryId;
 }
 
 export async function deleteEntry(db: Db, entryId: number): Promise<EntrySnapshot> {
-  const entry = await db.getFirstAsync<{ session_id: number; exercise_id: number; position: number }>(
-    'SELECT session_id, exercise_id, position FROM entries WHERE id = ?',
-    [entryId],
-  );
-  if (!entry) throw new NotFoundError('entry', entryId);
+  const entry = await getEntryRow(db, entryId);
   const sets = (await loadSets(db, [entryId])).get(entryId) ?? [];
-  await db.runAsync('DELETE FROM entries WHERE id = ?', [entryId]);
+  await db.withTransactionAsync(async () => {
+    await db.runAsync('DELETE FROM entries WHERE id = ?', [entryId]);
+    await touchSession(db, entry.session_id);
+  });
   return { sessionId: entry.session_id, exerciseId: entry.exercise_id, position: entry.position, sets };
+}
+
+/**
+ * "Move entry to…": fixes an entry logged under the wrong exercise. If the
+ * session already has the target exercise, the sets are appended to it.
+ * Returns the id of the entry that now holds the sets.
+ */
+export async function moveEntry(db: Db, entryId: number, targetExerciseId: number): Promise<number> {
+  const entry = await getEntryRow(db, entryId);
+  if (entry.exercise_id === targetExerciseId) return entryId;
+  let resultId = entryId;
+  await db.withTransactionAsync(async () => {
+    const target = await db.getFirstAsync<{ id: number }>(
+      'SELECT id FROM entries WHERE session_id = ? AND exercise_id = ?',
+      [entry.session_id, targetExerciseId],
+    );
+    if (target) {
+      const last = await db.getFirstAsync<{ max: number }>(
+        'SELECT COALESCE(MAX(position), 0) AS max FROM sets WHERE entry_id = ?',
+        [target.id],
+      );
+      await db.runAsync('UPDATE sets SET entry_id = ?, position = position + ? WHERE entry_id = ?', [
+        target.id,
+        last?.max ?? 0,
+        entryId,
+      ]);
+      await db.runAsync('DELETE FROM entries WHERE id = ?', [entryId]);
+      resultId = target.id;
+    } else {
+      await db.runAsync('UPDATE entries SET exercise_id = ? WHERE id = ?', [targetExerciseId, entryId]);
+    }
+    await touchSession(db, entry.session_id);
+  });
+  return resultId;
 }
 
 /** Undo for `deleteEntry`. Returns the new entry id. */
@@ -191,6 +230,7 @@ export async function restoreEntry(db: Db, snapshot: EntrySnapshot): Promise<num
     ]);
     entryId = result.lastInsertRowId;
     await insertSets(db, entryId, snapshot.sets);
+    await touchSession(db, snapshot.sessionId);
   });
   return entryId;
 }
@@ -230,6 +270,33 @@ async function getSessionRow(db: Db, id: number): Promise<SessionRow> {
   const row = await db.getFirstAsync<SessionRow>('SELECT * FROM sessions WHERE id = ?', [id]);
   if (!row) throw new NotFoundError('session', id);
   return row;
+}
+
+async function getEntryRow(
+  db: Db,
+  id: number,
+): Promise<{ session_id: number; exercise_id: number; position: number }> {
+  const row = await db.getFirstAsync<{ session_id: number; exercise_id: number; position: number }>(
+    'SELECT session_id, exercise_id, position FROM entries WHERE id = ?',
+    [id],
+  );
+  if (!row) throw new NotFoundError('entry', id);
+  return row;
+}
+
+/**
+ * The most recently edited session that has something saved, for "Still
+ * training? Add to yesterday's…" after midnight.
+ */
+export async function lastActivity(db: Db): Promise<{ sessionId: number; date: LocalDate; updatedAt: string } | null> {
+  const row = await db.getFirstAsync<{ id: number; date: string; updated_at: string }>(
+    `SELECT s.id, s.date, s.updated_at FROM sessions s
+      WHERE EXISTS (SELECT 1 FROM entries e WHERE e.session_id = s.id)
+      ORDER BY s.updated_at DESC, s.id DESC
+      LIMIT 1`,
+    [],
+  );
+  return row ? { sessionId: row.id, date: row.date, updatedAt: row.updated_at } : null;
 }
 
 async function insertSets(db: Db, entryId: number, sets: readonly SetData[]): Promise<void> {

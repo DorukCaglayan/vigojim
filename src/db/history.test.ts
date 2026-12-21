@@ -1,15 +1,22 @@
 import { expandUniform } from '../domain/sets';
 import type { Scope, SetData } from '../domain/types';
-import { createTestDb } from '../test-utils/sqljs-db';
+import { createTestDb, createTestLabels } from '../test-utils/sqljs-db';
 import { createDayLabel, listDayLabels, listExercises, listWorkoutTypes } from './catalog';
 import {
+  chartPoints,
+  compareSession,
+  findAffectedLaterSession,
+  findEarlierInScope,
+  findLabelTemplate,
   findLastTime,
   findOtherTypeReference,
   findTemplateSession,
   getCalendarMonth,
   getExerciseHistory,
   lookupExercise,
+  personalBest,
   recentExerciseIds,
+  withVerdicts,
 } from './history';
 import { createSession, saveEntry } from './sessions';
 import type { Db } from './types';
@@ -23,9 +30,7 @@ let ex: Record<string, number>;
 
 beforeEach(async () => {
   db = await createTestDb();
-  const labels = await listDayLabels(db);
-  legDay = labels.find((l) => l.name === 'Leg Day')!.id;
-  chestDay = labels.find((l) => l.name === 'Chest + Forearms')!.id;
+  ({ legDay, chestDay } = await createTestLabels(db));
   const types = await listWorkoutTypes(db);
   strength = types.find((t) => t.name === 'Strength')!.id;
   hypertrophy = types.find((t) => t.name === 'Hypertrophy')!.id;
@@ -234,5 +239,117 @@ describe('getCalendarMonth', () => {
     const used = new Set((await listDayLabels(db)).map((l) => l.color));
     const label = await createDayLabel(db, 'Full Body');
     expect(used.has(label.color)).toBe(false);
+  });
+});
+
+describe('findAffectedLaterSession', () => {
+  it('finds the next later session in scope with the exercise', async () => {
+    await log('2026-12-07', legDay, strength, [['Leg Press', expandUniform(3, 12, 90)]]);
+    await log('2026-12-14', legDay, hypertrophy, [['Leg Press', expandUniform(3, 15, 70)]]);
+    await log('2026-12-17', legDay, strength, [['Squat', expandUniform(3, 5, 100)]]);
+    const later = await log('2026-12-21', legDay, strength, [['Leg Press', expandUniform(3, 12, 100)]]);
+
+    // Logging Dec 10 retroactively: Dec 21 now compares with it (Dec 14 is another type, Dec 17 has no Leg Press).
+    expect(await findAffectedLaterSession(db, ex['Leg Press'], legStrength(), { date: '2026-12-10' })).toEqual({
+      sessionId: later,
+      date: '2026-12-21',
+    });
+    expect(await findAffectedLaterSession(db, ex['Leg Press'], legStrength(), { date: '2026-12-21', sessionId: later })).toBeNull();
+  });
+});
+
+describe('compareSession', () => {
+  it('returns a verdict per entry, the counts and the date compared against', async () => {
+    await log('2026-12-14', legDay, strength, [
+      ['Squat', expandUniform(3, 5, 100)],
+      ['Leg Press', expandUniform(3, 12, 95)],
+      ['Leg Extension', expandUniform(3, 12, 50)],
+    ]);
+    const today = await log('2026-12-21', legDay, strength, [
+      ['Squat', expandUniform(3, 5, 100)],
+      ['Leg Press', expandUniform(3, 12, 100)],
+      ['Leg Extension', expandUniform(3, 10, 50)],
+      ['Hack Squat', expandUniform(3, 10, 60)],
+    ]);
+
+    const result = await compareSession(db, today);
+    expect(result.previousDate).toBe('2026-12-14');
+    expect(result.counts).toEqual({ up: 1, same: 1, down: 1, baseline: 1 });
+    expect(result.entries.map((e) => e.lookup.kind)).toEqual(['compared', 'compared', 'compared', 'none']);
+  });
+});
+
+describe('findLabelTemplate', () => {
+  it('finds the latest session of the label in any type', async () => {
+    await log('2026-12-07', legDay, hypertrophy, [['Hack Squat', expandUniform(3, 12, 60)]]);
+    await log('2026-12-14', legDay, strength, [
+      ['Squat', expandUniform(3, 5, 100)],
+      ['Leg Press', expandUniform(3, 12, 95)],
+    ]);
+    const template = await findLabelTemplate(db, legDay, { date: '2026-12-21' });
+    expect(template).toMatchObject({ date: '2026-12-14', workoutTypeName: 'Strength' });
+    expect(template?.exercises.map((e) => e.exerciseName)).toEqual(['Squat', 'Leg Press']);
+  });
+});
+
+describe('findEarlierInScope', () => {
+  it('lists exercises done in scope since a date that are not in the last session, newest entry each', async () => {
+    await log('2026-10-01', legDay, strength, [['Good Morning', expandUniform(3, 8, 60)]]);
+    await log('2026-11-23', legDay, strength, [['Romanian Deadlift', expandUniform(3, 8, 75)]]);
+    await log('2026-11-30', legDay, strength, [
+      ['Romanian Deadlift', expandUniform(3, 8, 80)],
+      ['Squat', expandUniform(3, 5, 95)],
+    ]);
+    await log('2026-12-07', legDay, hypertrophy, [['Hack Squat', expandUniform(3, 12, 60)]]);
+    await log('2026-12-14', legDay, strength, [['Squat', expandUniform(3, 5, 100)]]);
+
+    const earlier = await findEarlierInScope(db, legStrength(), { date: '2026-12-21' }, '2026-10-26', [ex['Squat']]);
+    expect(earlier.map((e) => [e.exerciseName, e.date, e.sets[0].weightKg])).toEqual([
+      ['Romanian Deadlift', '2026-11-30', 80],
+    ]);
+  });
+});
+
+describe('withVerdicts, personalBest, chartPoints', () => {
+  it('compares each history entry with the previous one in its own label + type', async () => {
+    await log('2026-12-03', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 87.5, reps: 5 }]]]);
+    await log('2026-12-05', chestDay, strength, [['Bench Press', [{ weightKg: 100, reps: 3 }]]]);
+    await log('2026-12-10', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 90, reps: 6 }]]]);
+    await log('2026-12-17', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 85, reps: 8 }]]]);
+
+    const rows = withVerdicts(await getExerciseHistory(db, ex['Bench Press']));
+    expect(rows.map((r) => [r.entry.date, r.comparison?.top.direction ?? 'baseline'])).toEqual([
+      ['2026-12-17', 'same'],
+      ['2026-12-10', 'up'],
+      ['2026-12-05', 'baseline'],
+      ['2026-12-03', 'baseline'],
+    ]);
+  });
+
+  it('personal best is the highest Epley estimate', async () => {
+    await log('2026-12-10', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 90, reps: 6 }]]]);
+    await log('2026-12-17', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 85, reps: 8 }, { weightKg: 80, reps: 8 }]]]);
+    const best = personalBest(await getExerciseHistory(db, ex['Bench Press']));
+    expect(best?.set).toEqual({ weightKg: 90, reps: 6 });
+    expect(best?.entry.date).toBe('2026-12-10');
+    expect(best?.e1rm).toBeCloseTo(108, 6);
+    expect(personalBest([])).toBeNull();
+  });
+
+  it('chart points are oldest first, one top set per entry', async () => {
+    await log('2026-12-10', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 90, reps: 6 }]]]);
+    await log('2026-12-17', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 85, reps: 8 }, { weightKg: 85, reps: 7 }]]]);
+    const points = chartPoints(await getExerciseHistory(db, ex['Bench Press']));
+    expect(points.map((p) => [p.date, p.set.reps, p.volume])).toEqual([
+      ['2026-12-10', 6, 540],
+      ['2026-12-17', 8, 1275],
+    ]);
+  });
+});
+
+describe('getCalendarMonth with empty sessions', () => {
+  it('leaves out sessions with nothing saved', async () => {
+    await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: strength });
+    expect(await getCalendarMonth(db, 2026, 12)).toEqual([]);
   });
 });

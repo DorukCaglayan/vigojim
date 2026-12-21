@@ -1,18 +1,25 @@
 import type { Equipment, MuscleGroup } from '../domain/types';
 
-/** Colors handed out to new day labels, in order. */
+/**
+ * Colors handed out to new day labels, in order. Green and amber are left out
+ * on purpose: they mean "up" and "down" in verdicts.
+ */
 export const LABEL_COLORS = [
-  '#22C55E',
-  '#3B82F6',
-  '#F97316',
-  '#A855F7',
-  '#EAB308',
-  '#EC4899',
-  '#14B8A6',
-  '#EF4444',
+  '#2DD4BF',
+  '#38BDF8',
+  '#A78BFA',
+  '#F472B6',
+  '#818CF8',
+  '#22D3EE',
+  '#E879F9',
+  '#94A3B8',
 ] as const;
 
-export const DEFAULT_DAY_LABELS = ['Leg Day', 'Chest + Forearms', 'Back + Biceps', 'Shoulders + Triceps'];
+/**
+ * Shown as suggestion chips on first launch. Not stored: a label is created
+ * when the first exercise is saved under it.
+ */
+export const SUGGESTED_DAY_LABELS = ['Leg Day', 'Chest + Forearms', 'Back + Biceps', 'Push', 'Pull', 'Full Body'];
 
 export const DEFAULT_WORKOUT_TYPES = ['Strength', 'Hypertrophy'];
 
@@ -96,4 +103,16 @@ export const PRESET_EXERCISES: PresetExercise[] = [
   ['Cable Crunch', 'Core', 'cable'],
   ['Hanging Leg Raise', 'Core', 'bodyweight'],
   ['Ab Wheel Rollout', 'Core', 'bodyweight'],
+];
+
+/** Search aliases for preset exercises (gym shorthand). */
+export const PRESET_ALIASES: [exercise: string, alias: string][] = [
+  ['Overhead Press', 'OHP'],
+  ['Overhead Press', 'Military Press'],
+  ['Romanian Deadlift', 'RDL'],
+  ['Bench Press', 'Flat Bench'],
+  ['Lying Leg Curl', 'Leg Curl'],
+  ['Pec Deck', 'Chest Fly Machine'],
+  ['Triceps Pushdown', 'Cable Pushdown'],
+  ['Skull Crusher', 'Lying Triceps Extension'],
 ];

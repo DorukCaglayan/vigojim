@@ -1,6 +1,6 @@
 import { expandUniform } from '../domain/sets';
-import { createRawTestDb, createTestDb } from '../test-utils/sqljs-db';
-import { createExercise, listDayLabels, listExercises } from './catalog';
+import { createRawTestDb, createTestDb, createTestLabels } from '../test-utils/sqljs-db';
+import { createExercise, listExercises } from './catalog';
 import { exportCsv } from './export';
 import { initDatabase, migrate, SCHEMA_VERSION } from './migrations';
 import { createSession, saveEntry } from './sessions';
@@ -32,13 +32,13 @@ describe('migrations', () => {
 describe('exportCsv', () => {
   it('writes one row per set, oldest first, escaping names', async () => {
     const db = await createTestDb();
-    const [legDay] = await listDayLabels(db);
+    const { legDay } = await createTestLabels(db);
     const custom = await createExercise(db, { name: 'Press, "Heavy"', muscleGroup: 'Chest', equipment: 'dumbbell' });
     const legPress = (await listExercises(db)).find((e) => e.name === 'Leg Press')!;
 
-    const later = await createSession(db, { date: '2026-12-21', dayLabelId: legDay.id, workoutTypeId: null });
+    const later = await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: null });
     await saveEntry(db, later.id, custom.id, [{ weightKg: 22.5, reps: 8 }]);
-    const earlier = await createSession(db, { date: '2026-12-14', dayLabelId: legDay.id, workoutTypeId: 1 });
+    const earlier = await createSession(db, { date: '2026-12-14', dayLabelId: legDay, workoutTypeId: 1 });
     await saveEntry(db, earlier.id, legPress.id, expandUniform(2, 12, 100));
 
     expect(await exportCsv(db)).toBe(
