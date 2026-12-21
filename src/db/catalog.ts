@@ -1,12 +1,17 @@
+import { nameKey } from '../domain/text';
 import type { DayLabel, Equipment, Exercise, MuscleGroup, WorkoutType } from '../domain/types';
 import { DuplicateNameError, NotFoundError } from './errors';
 import { LABEL_COLORS } from './seed';
+import { transact } from './serialized';
 import type { Db } from './types';
 
-/** "  leg   day " → "leg day". Names are unique case-insensitively (COLLATE NOCASE). */
+/**
+ * "  leg   day " → "leg day". Two names are the same when their `nameKey` is
+ * ("Pull-Up" = "pullup", "Göğüs Günü" = "GÖĞÜS GÜNÜ").
+ */
 export function normalizeName(name: string): string {
   const normalized = name.trim().replace(/\s+/g, ' ');
-  if (!normalized) throw new Error('Name cannot be empty.');
+  if (!nameKey(normalized)) throw new Error('Name needs at least one letter or digit.');
   return normalized;
 }
 
@@ -48,85 +53,94 @@ async function getTag(db: Db, table: TagTable, id: number): Promise<TagRow> {
  * Creating a name that already exists as an archived tag brings that tag back
  * (with its history) instead of failing.
  */
-async function createTag(
-  db: Db,
-  table: TagTable,
-  rawName: string,
-  extra: { color?: string } = {},
-): Promise<number> {
+async function createTag(db: Db, table: TagTable, rawName: string, extra: { color?: string } = {}): Promise<number> {
   const name = normalizeName(rawName);
-  const existing = await db.getFirstAsync<TagRow>(`SELECT * FROM ${table} WHERE name = ?`, [name]);
-  if (existing) {
-    if (!existing.archived) throw new DuplicateNameError(TAGS[table].kind, existing.name);
-    await db.runAsync(`UPDATE ${table} SET archived = 0 WHERE id = ?`, [existing.id]);
-    return existing.id;
-  }
-  const order = await db.getFirstAsync<{ next: number }>(
-    `SELECT COALESCE(MAX(sort_order) + 1, 0) AS next FROM ${table}`,
-    [],
-  );
-  const sortOrder = order?.next ?? 0;
-  const result =
-    table === 'day_labels'
-      ? await db.runAsync('INSERT INTO day_labels (name, color, sort_order) VALUES (?, ?, ?)', [
-          name,
-          extra.color ?? (await nextLabelColor(db)),
-          sortOrder,
-        ])
-      : await db.runAsync('INSERT INTO workout_types (name, sort_order) VALUES (?, ?)', [name, sortOrder]);
-  return result.lastInsertRowId;
+  return transact(db, async (tx) => {
+    const existing = await tx.getFirstAsync<TagRow>(`SELECT * FROM ${table} WHERE name_key = ?`, [nameKey(name)]);
+    if (existing) {
+      if (!existing.archived) throw new DuplicateNameError(TAGS[table].kind, existing.name);
+      await tx.runAsync(`UPDATE ${table} SET archived = 0 WHERE id = ?`, [existing.id]);
+      return existing.id;
+    }
+    const order = await tx.getFirstAsync<{ next: number }>(
+      `SELECT COALESCE(MAX(sort_order) + 1, 0) AS next FROM ${table}`,
+      [],
+    );
+    const sortOrder = order?.next ?? 0;
+    const result =
+      table === 'day_labels'
+        ? await tx.runAsync('INSERT INTO day_labels (name, name_key, color, sort_order) VALUES (?, ?, ?, ?)', [
+            name,
+            nameKey(name),
+            extra.color ?? (await nextLabelColor(tx)),
+            sortOrder,
+          ])
+        : await tx.runAsync('INSERT INTO workout_types (name, name_key, sort_order) VALUES (?, ?, ?)', [
+            name,
+            nameKey(name),
+            sortOrder,
+          ]);
+    return result.lastInsertRowId;
+  });
 }
 
 async function renameTag(db: Db, table: TagTable, id: number, rawName: string): Promise<void> {
   const name = normalizeName(rawName);
-  await getTag(db, table, id);
-  const clash = await db.getFirstAsync<TagRow>(`SELECT * FROM ${table} WHERE name = ? AND id != ?`, [
-    name,
-    id,
-  ]);
-  if (clash) throw new DuplicateNameError(TAGS[table].kind, clash.name);
-  await db.runAsync(`UPDATE ${table} SET name = ? WHERE id = ?`, [name, id]);
+  await db.withTransactionAsync(async (tx) => {
+    await getTag(tx, table, id);
+    const clash = await tx.getFirstAsync<TagRow>(`SELECT * FROM ${table} WHERE name_key = ? AND id != ?`, [
+      nameKey(name),
+      id,
+    ]);
+    if (clash) throw new DuplicateNameError(TAGS[table].kind, clash.name);
+    await tx.runAsync(`UPDATE ${table} SET name = ?, name_key = ? WHERE id = ?`, [name, nameKey(name), id]);
+  });
 }
 
 async function deleteTag(db: Db, table: TagTable, id: number): Promise<'deleted' | 'archived'> {
-  await getTag(db, table, id);
-  const used = await db.getFirstAsync<{ n: number }>(
-    `SELECT COUNT(*) AS n FROM sessions WHERE ${TAGS[table].column} = ?`,
-    [id],
-  );
-  if (used && used.n > 0) {
-    await db.runAsync(`UPDATE ${table} SET archived = 1 WHERE id = ?`, [id]);
-    return 'archived';
-  }
-  await db.runAsync(`DELETE FROM ${table} WHERE id = ?`, [id]);
-  return 'deleted';
+  return transact(db, async (tx) => {
+    await getTag(tx, table, id);
+    const used = await tx.getFirstAsync<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM sessions WHERE ${TAGS[table].column} = ?`,
+      [id],
+    );
+    if (used && used.n > 0) {
+      await tx.runAsync(`UPDATE ${table} SET archived = 1 WHERE id = ?`, [id]);
+      return 'archived';
+    }
+    await tx.runAsync(`DELETE FROM ${table} WHERE id = ?`, [id]);
+    return 'deleted';
+  });
 }
 
 /** Moves every session from `sourceId` to `targetId`, then removes the source. */
 async function mergeTags(db: Db, table: TagTable, sourceId: number, targetId: number): Promise<void> {
   if (sourceId === targetId) return;
-  await getTag(db, table, sourceId);
-  await getTag(db, table, targetId);
-  await db.withTransactionAsync(async () => {
-    await db.runAsync(`UPDATE sessions SET ${TAGS[table].column} = ? WHERE ${TAGS[table].column} = ?`, [
+  await db.withTransactionAsync(async (tx) => {
+    await getTag(tx, table, sourceId);
+    await getTag(tx, table, targetId);
+    await tx.runAsync(`UPDATE sessions SET ${TAGS[table].column} = ? WHERE ${TAGS[table].column} = ?`, [
       targetId,
       sourceId,
     ]);
-    await db.runAsync(`DELETE FROM ${table} WHERE id = ?`, [sourceId]);
+    await tx.runAsync(`DELETE FROM ${table} WHERE id = ?`, [sourceId]);
   });
 }
 
 async function nextLabelColor(db: Db): Promise<string> {
-  const rows = await db.getAllAsync<{ color: string }>(
-    'SELECT color FROM day_labels WHERE archived = 0',
-    [],
-  );
+  const rows = await db.getAllAsync<{ color: string }>('SELECT color FROM day_labels WHERE archived = 0', []);
   const used = new Set(rows.map((row) => row.color));
   return LABEL_COLORS.find((color) => !used.has(color)) ?? LABEL_COLORS[rows.length % LABEL_COLORS.length];
 }
 
 function toDayLabel(row: TagRow): DayLabel {
-  return { id: row.id, name: row.name, color: row.color ?? LABEL_COLORS[0], sortOrder: row.sort_order, archived: !!row.archived };
+  return {
+    id: row.id,
+    name: row.name,
+    color: row.color ?? LABEL_COLORS[0],
+    sortOrder: row.sort_order,
+    archived: !!row.archived,
+  };
 }
 
 function toWorkoutType(row: TagRow): WorkoutType {
@@ -147,8 +161,10 @@ export async function renameDayLabel(db: Db, id: number, name: string): Promise<
 }
 
 export async function setDayLabelColor(db: Db, id: number, color: string): Promise<void> {
-  await getTag(db, 'day_labels', id);
-  await db.runAsync('UPDATE day_labels SET color = ? WHERE id = ?', [color, id]);
+  await db.withTransactionAsync(async (tx) => {
+    await getTag(tx, 'day_labels', id);
+    await tx.runAsync('UPDATE day_labels SET color = ? WHERE id = ?', [color, id]);
+  });
 }
 
 export async function deleteDayLabel(db: Db, id: number): Promise<'deleted' | 'archived'> {
@@ -159,10 +175,7 @@ export async function mergeDayLabels(db: Db, sourceId: number, targetId: number)
   await mergeTags(db, 'day_labels', sourceId, targetId);
 }
 
-export async function listWorkoutTypes(
-  db: Db,
-  options: { includeArchived?: boolean } = {},
-): Promise<WorkoutType[]> {
+export async function listWorkoutTypes(db: Db, options: { includeArchived?: boolean } = {}): Promise<WorkoutType[]> {
   return (await listTags(db, 'workout_types', options.includeArchived ?? false)).map(toWorkoutType);
 }
 
@@ -214,10 +227,9 @@ function toExercise(row: ExerciseRow): Exercise {
 }
 
 export async function listExercises(db: Db, options: { includeArchived?: boolean } = {}): Promise<Exercise[]> {
-  const rows = await db.getAllAsync<ExerciseRow>(
-    'SELECT * FROM exercises WHERE archived = 0 OR ? ORDER BY name',
-    [options.includeArchived ? 1 : 0],
-  );
+  const rows = await db.getAllAsync<ExerciseRow>('SELECT * FROM exercises WHERE archived = 0 OR ? ORDER BY name', [
+    options.includeArchived ? 1 : 0,
+  ]);
   return rows.map(toExercise);
 }
 
@@ -233,18 +245,23 @@ export async function createExercise(
   input: { name: string; muscleGroup: MuscleGroup; equipment: Equipment; perHand?: boolean },
 ): Promise<Exercise> {
   const name = normalizeName(input.name);
-  const existing = await db.getFirstAsync<ExerciseRow>('SELECT * FROM exercises WHERE name = ?', [name]);
-  if (existing) {
-    if (!existing.archived) throw new DuplicateNameError('exercise', existing.name);
-    await db.runAsync('UPDATE exercises SET archived = 0 WHERE id = ?', [existing.id]);
-    return getExercise(db, existing.id);
-  }
-  const perHand = input.perHand ?? input.equipment === 'dumbbell';
-  const result = await db.runAsync(
-    'INSERT INTO exercises (name, muscle_group, equipment, per_hand, is_custom) VALUES (?, ?, ?, ?, 1)',
-    [name, input.muscleGroup, input.equipment, perHand ? 1 : 0],
-  );
-  return getExercise(db, result.lastInsertRowId);
+  return transact(db, async (tx) => {
+    const existing = await tx.getFirstAsync<ExerciseRow>('SELECT * FROM exercises WHERE name_key = ?', [
+      nameKey(name),
+    ]);
+    if (existing) {
+      if (!existing.archived) throw new DuplicateNameError('exercise', existing.name);
+      await tx.runAsync('UPDATE exercises SET archived = 0 WHERE id = ?', [existing.id]);
+      return getExercise(tx, existing.id);
+    }
+    const perHand = input.perHand ?? input.equipment === 'dumbbell';
+    const result = await tx.runAsync(
+      `INSERT INTO exercises (name, name_key, muscle_group, equipment, per_hand, is_custom)
+       VALUES (?, ?, ?, ?, ?, 1)`,
+      [name, nameKey(name), input.muscleGroup, input.equipment, perHand ? 1 : 0],
+    );
+    return getExercise(tx, result.lastInsertRowId);
+  });
 }
 
 export async function updateExercise(
@@ -252,42 +269,46 @@ export async function updateExercise(
   id: number,
   patch: Partial<Pick<Exercise, 'name' | 'muscleGroup' | 'equipment' | 'perHand' | 'weightStepKg' | 'note'>>,
 ): Promise<Exercise> {
-  const current = await getExercise(db, id);
-  const name = patch.name === undefined ? current.name : normalizeName(patch.name);
-  const clash = await db.getFirstAsync<ExerciseRow>('SELECT * FROM exercises WHERE name = ? AND id != ?', [
-    name,
-    id,
-  ]);
-  if (clash) throw new DuplicateNameError('exercise', clash.name);
-  const note = patch.note === undefined ? current.note : patch.note?.trim() || null;
-  await db.runAsync(
-    `UPDATE exercises
-        SET name = ?, muscle_group = ?, equipment = ?, per_hand = ?, weight_step_kg = ?, note = ?
-      WHERE id = ?`,
-    [
-      name,
-      patch.muscleGroup ?? current.muscleGroup,
-      patch.equipment ?? current.equipment,
-      (patch.perHand ?? current.perHand) ? 1 : 0,
-      patch.weightStepKg === undefined ? current.weightStepKg : patch.weightStepKg,
-      note,
+  const newName = patch.name === undefined ? undefined : normalizeName(patch.name);
+  return transact(db, async (tx) => {
+    const current = await getExercise(tx, id);
+    const name = newName ?? current.name;
+    const clash = await tx.getFirstAsync<ExerciseRow>('SELECT * FROM exercises WHERE name_key = ? AND id != ?', [
+      nameKey(name),
       id,
-    ],
-  );
-  return getExercise(db, id);
+    ]);
+    if (clash) throw new DuplicateNameError('exercise', clash.name);
+    const note = patch.note === undefined ? current.note : patch.note?.trim() || null;
+    await tx.runAsync(
+      `UPDATE exercises
+          SET name = ?, name_key = ?, muscle_group = ?, equipment = ?, per_hand = ?, weight_step_kg = ?, note = ?
+        WHERE id = ?`,
+      [
+        name,
+        nameKey(name),
+        patch.muscleGroup ?? current.muscleGroup,
+        patch.equipment ?? current.equipment,
+        (patch.perHand ?? current.perHand) ? 1 : 0,
+        patch.weightStepKg === undefined ? current.weightStepKg : patch.weightStepKg,
+        note,
+        id,
+      ],
+    );
+    return getExercise(tx, id);
+  });
 }
 
 export async function deleteExercise(db: Db, id: number): Promise<'deleted' | 'archived'> {
-  await getExercise(db, id);
-  const used = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM entries WHERE exercise_id = ?', [
-    id,
-  ]);
-  if (used && used.n > 0) {
-    await db.runAsync('UPDATE exercises SET archived = 1 WHERE id = ?', [id]);
-    return 'archived';
-  }
-  await db.runAsync('DELETE FROM exercises WHERE id = ?', [id]);
-  return 'deleted';
+  return transact(db, async (tx) => {
+    await getExercise(tx, id);
+    const used = await tx.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM entries WHERE exercise_id = ?', [id]);
+    if (used && used.n > 0) {
+      await tx.runAsync('UPDATE exercises SET archived = 1 WHERE id = ?', [id]);
+      return 'archived';
+    }
+    await tx.runAsync('DELETE FROM exercises WHERE id = ?', [id]);
+    return 'deleted';
+  });
 }
 
 /**
@@ -297,10 +318,10 @@ export async function deleteExercise(db: Db, id: number): Promise<'deleted' | 'a
  */
 export async function mergeExercises(db: Db, sourceId: number, targetId: number): Promise<void> {
   if (sourceId === targetId) return;
-  await getExercise(db, sourceId);
-  await getExercise(db, targetId);
-  await db.withTransactionAsync(async () => {
-    const collisions = await db.getAllAsync<{ source_entry: number; target_entry: number }>(
+  await db.withTransactionAsync(async (tx) => {
+    await getExercise(tx, sourceId);
+    await getExercise(tx, targetId);
+    const collisions = await tx.getAllAsync<{ source_entry: number; target_entry: number }>(
       `SELECT s.id AS source_entry, t.id AS target_entry
          FROM entries s
          JOIN entries t ON t.session_id = s.session_id AND t.exercise_id = ?
@@ -308,31 +329,39 @@ export async function mergeExercises(db: Db, sourceId: number, targetId: number)
       [targetId, sourceId],
     );
     for (const { source_entry, target_entry } of collisions) {
-      const last = await db.getFirstAsync<{ max: number }>(
-        'SELECT COALESCE(MAX(position), 0) AS max FROM sets WHERE entry_id = ?',
-        [target_entry],
-      );
-      await db.runAsync('UPDATE sets SET entry_id = ?, position = position + ? WHERE entry_id = ?', [
-        target_entry,
-        last?.max ?? 0,
-        source_entry,
-      ]);
-      await db.runAsync('DELETE FROM entries WHERE id = ?', [source_entry]);
+      await appendSets(tx, source_entry, target_entry);
+      await tx.runAsync('DELETE FROM entries WHERE id = ?', [source_entry]);
     }
-    await db.runAsync('UPDATE entries SET exercise_id = ? WHERE exercise_id = ?', [targetId, sourceId]);
+    await tx.runAsync('UPDATE entries SET exercise_id = ? WHERE exercise_id = ?', [targetId, sourceId]);
     // Checklists that had both keep the target's row; the rest move over.
-    await db.runAsync('UPDATE OR IGNORE planned_exercises SET exercise_id = ? WHERE exercise_id = ?', [
+    await tx.runAsync('UPDATE OR IGNORE planned_exercises SET exercise_id = ? WHERE exercise_id = ?', [
       targetId,
       sourceId,
     ]);
     // The old name keeps working in search.
-    await db.runAsync('UPDATE OR IGNORE exercise_aliases SET exercise_id = ? WHERE exercise_id = ?', [targetId, sourceId]);
-    await db.runAsync(
+    await tx.runAsync('UPDATE OR IGNORE exercise_aliases SET exercise_id = ? WHERE exercise_id = ?', [
+      targetId,
+      sourceId,
+    ]);
+    await tx.runAsync(
       'INSERT OR IGNORE INTO exercise_aliases (exercise_id, alias) SELECT ?, name FROM exercises WHERE id = ?',
       [targetId, sourceId],
     );
-    await db.runAsync('DELETE FROM exercises WHERE id = ?', [sourceId]);
+    await tx.runAsync('DELETE FROM exercises WHERE id = ?', [sourceId]);
   });
+}
+
+/** Moves all sets of one entry to the end of another. Call inside a transaction. */
+export async function appendSets(tx: Db, fromEntryId: number, toEntryId: number): Promise<void> {
+  const last = await tx.getFirstAsync<{ max: number }>(
+    'SELECT COALESCE(MAX(position), 0) AS max FROM sets WHERE entry_id = ?',
+    [toEntryId],
+  );
+  await tx.runAsync('UPDATE sets SET entry_id = ?, position = position + ? WHERE entry_id = ?', [
+    toEntryId,
+    last?.max ?? 0,
+    fromEntryId,
+  ]);
 }
 
 export interface SearchableExercise extends Exercise {

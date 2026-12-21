@@ -1,7 +1,8 @@
 import type { SetData } from './types';
 
 export type Direction = 'up' | 'same' | 'down';
-export type Metric = 'reps' | 'e1rm' | 'volume';
+/** `load`: a bodyweight (0 kg) set traded against an added-weight set; no fair ratio exists, so no verdict. */
+export type Metric = 'reps' | 'e1rm' | 'volume' | 'load';
 
 /** Relative differences within ±2% count as "same". */
 export const SAME_BAND = 0.02;
@@ -84,14 +85,30 @@ export function compareSets(last: SetData, today: SetData): SetComparison {
   }
 
   const useE1RM = last.reps <= E1RM_MAX_REPS && today.reps <= E1RM_MAX_REPS;
+  const metric: Metric = useE1RM ? 'e1rm' : 'volume';
   const measure = useE1RM ? epley1RM : setVolume;
   const lastValue = measure(last);
   const todayValue = measure(today);
   const { direction: banded, change } = relative(lastValue, todayValue);
+
+  // Heavier with at least as many reps, or lighter with no more: no formula needed.
   const heavier = today.weightKg > last.weightKg;
-  const direction: Direction =
-    heavier && today.reps >= last.reps ? 'up' : !heavier && today.reps <= last.reps ? 'down' : banded;
-  return { direction, metric: useE1RM ? 'e1rm' : 'volume', last, today, lastValue, todayValue, change };
+  if (heavier ? today.reps >= last.reps : today.reps <= last.reps) {
+    return { direction: heavier ? 'up' : 'down', metric, last, today, lastValue, todayValue, change };
+  }
+  // A trade-off against a bodyweight set: ratios of added kg say nothing (BW×12 vs 2.5×3).
+  if (last.weightKg === 0 || today.weightKg === 0) {
+    return {
+      direction: 'same',
+      metric: 'load',
+      last,
+      today,
+      lastValue: last.weightKg,
+      todayValue: today.weightKg,
+      change: null,
+    };
+  }
+  return { direction: banded, metric, last, today, lastValue, todayValue, change };
 }
 
 /** Returns `null` when either side has no sets. */

@@ -44,13 +44,16 @@ export async function suggestScope(db: Db, date: LocalDate): Promise<ScopeSugges
 }
 
 /**
- * Picking a label switches the type to the one last used with it.
- * `undefined` = the label was never used, keep the current type.
+ * Picking a label switches the type to the one last used with it (hidden
+ * types are skipped, they have no chip). `undefined` = nothing to switch to,
+ * keep the current type.
  */
 export async function lastTypeForLabel(db: Db, dayLabelId: number, anchor: Anchor): Promise<number | null | undefined> {
   const row = await db.getFirstAsync<{ workout_type_id: number | null }>(
     `SELECT s.workout_type_id FROM sessions s
-      WHERE s.day_label_id = ? AND (s.date < ? OR (s.date = ? AND s.id < ?)) AND ${HAS_SAVED_ENTRY}
+       LEFT JOIN workout_types t ON t.id = s.workout_type_id
+      WHERE s.day_label_id = ? AND (s.date < ? OR (s.date = ? AND s.id < ?))
+        AND (t.id IS NULL OR t.archived = 0) AND ${HAS_SAVED_ENTRY}
       ORDER BY s.date DESC, s.id DESC
       LIMIT 1`,
     [dayLabelId, anchor.date, anchor.date, anchor.sessionId ?? Number.MAX_SAFE_INTEGER],

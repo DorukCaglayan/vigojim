@@ -108,3 +108,12 @@ describe('getTagUsage', () => {
     expect(usage.workoutTypes.has(hypertrophy)).toBe(false);
   });
 });
+
+describe('hidden types', () => {
+  it('lastTypeForLabel skips hidden types', async () => {
+    await log('2026-12-07', legDay, hypertrophy);
+    await log('2026-12-14', legDay, strength);
+    await db.runAsync('UPDATE workout_types SET archived = 1 WHERE id = ?', [strength]);
+    expect(await lastTypeForLabel(db, legDay, { date: '2026-12-21' })).toBe(hypertrophy);
+  });
+});

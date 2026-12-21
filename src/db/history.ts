@@ -1,4 +1,4 @@
-import { compareEntries, epley1RM, topSet, type EntryComparison } from '../domain/compare';
+import { compareEntries, E1RM_MAX_REPS, epley1RM, setVolume, topSet, type EntryComparison } from '../domain/compare';
 import { monthRange } from '../domain/dates';
 import type { LocalDate, Scope, SetData } from '../domain/types';
 import { getSession, loadSets, type SessionEntry } from './sessions';
@@ -226,7 +226,7 @@ async function loadTemplate(
   const exercises = await db.getAllAsync<{ exercise_id: number; exercise_name: string }>(
     `SELECT e.exercise_id, x.name AS exercise_name
        FROM entries e JOIN exercises x ON x.id = e.exercise_id
-      WHERE e.session_id = ? AND ${HAS_SETS}
+      WHERE e.session_id = ? AND ${HAS_SETS} AND x.archived = 0
       ORDER BY e.position, e.id`,
     [session.id],
   );
@@ -243,7 +243,10 @@ const TEMPLATE_SELECT = `
   SELECT s.id, s.date, s.workout_type_id, t.name AS workout_type_name
     FROM sessions s LEFT JOIN workout_types t ON t.id = s.workout_type_id`;
 
-/** "Load last Leg Day · Strength": exercises of the latest earlier session in scope, in order. */
+/**
+ * "Load last Leg Day · Strength": exercises of the latest earlier session in
+ * scope, in order, leaving out exercises hidden from the picker.
+ */
 export async function findTemplateSession(db: Db, scope: Scope, anchor: Anchor): Promise<TemplateSession | null> {
   const session = await db.getFirstAsync<{
     id: number;
@@ -288,8 +291,8 @@ export async function recentExerciseIds(db: Db, scope: Scope, anchor: Anchor): P
 
 /**
  * Picker section "EARLIER IN LEG DAY · STRENGTH": exercises done in scope since
- * `sinceDate` that are not in `excludeExerciseIds` (the last session's list),
- * newest entry of each.
+ * `sinceDate` that are not in `excludeExerciseIds` (the last session's list)
+ * and not hidden, newest entry of each.
  */
 export async function findEarlierInScope(
   db: Db,
@@ -300,7 +303,7 @@ export async function findEarlierInScope(
 ): Promise<PastEntry[]> {
   const rows = await db.getAllAsync<PastEntryRow>(
     `${PAST_ENTRY_SELECT}
-      WHERE s.day_label_id = ? AND s.workout_type_id IS ? AND s.date >= ?
+      WHERE s.day_label_id = ? AND s.workout_type_id IS ? AND s.date >= ? AND x.archived = 0
         AND ${BEFORE_ANCHOR} AND ${HAS_SETS}
       ORDER BY s.date DESC, s.id DESC`,
     [scope.dayLabelId, scope.workoutTypeId, sinceDate, ...anchorParams(anchor)],
@@ -364,18 +367,50 @@ export function withVerdicts(history: readonly PastEntry[]): { entry: PastEntry;
   return result.reverse();
 }
 
-/** "Best (Hypertrophy): 90 × 6 · Thu, Dec 10 · est. 1RM 108 kg" — highest Epley estimate. */
+/**
+ * History rows with verdicts, newest first. Use this instead of
+ * `getExerciseHistory({ limit })` + `withVerdicts`: the limit is applied after
+ * comparing, so the oldest visible row still gets its verdict.
+ */
+export async function getExerciseHistoryWithVerdicts(
+  db: Db,
+  exerciseId: number,
+  options: { workoutTypeId?: number | null | 'all'; dayLabelId?: number | 'all'; limit?: number } = {},
+): Promise<{ entry: PastEntry; comparison: EntryComparison | null }[]> {
+  const rows = withVerdicts(
+    await getExerciseHistory(db, exerciseId, { workoutTypeId: options.workoutTypeId, dayLabelId: options.dayLabelId }),
+  );
+  return options.limit === undefined ? rows : rows.slice(0, options.limit);
+}
+
+/**
+ * "Best (Hypertrophy): 90 × 6 · Thu, Dec 10 · est. 1RM 108 kg". Ranked like the
+ * comparison engine: by Epley estimate among sets of up to 12 reps (by volume
+ * if every set is above 12); ties go to more reps, then more weight, so
+ * bodyweight sets (0 kg) rank by reps.
+ */
 export function personalBest(history: readonly PastEntry[]): { entry: PastEntry; set: SetData; e1rm: number } | null {
-  let best: { entry: PastEntry; set: SetData; e1rm: number } | null = null;
-  for (const entry of history) {
-    for (const set of entry.sets) {
-      const e1rm = epley1RM(set);
-      if (!best || e1rm > best.e1rm || (e1rm === best.e1rm && set.weightKg > best.set.weightKg)) {
-        best = { entry, set, e1rm };
-      }
+  const all = history.flatMap((entry) => entry.sets.map((set) => ({ entry, set })));
+  const capped = all.filter((candidate) => candidate.set.reps <= E1RM_MAX_REPS);
+  const pool = capped.length > 0 ? capped : all;
+  const score = capped.length > 0 ? epley1RM : setVolume;
+  let best: (typeof all)[number] | null = null;
+  for (const candidate of pool) {
+    if (!best) {
+      best = candidate;
+      continue;
+    }
+    const difference = score(candidate.set) - score(best.set);
+    if (
+      difference > 1e-9 ||
+      (Math.abs(difference) <= 1e-9 &&
+        (candidate.set.reps > best.set.reps ||
+          (candidate.set.reps === best.set.reps && candidate.set.weightKg > best.set.weightKg)))
+    ) {
+      best = candidate;
     }
   }
-  return best;
+  return best ? { ...best, e1rm: epley1RM(best.set) } : null;
 }
 
 /** Top set of each entry, oldest first, for the history chart. */

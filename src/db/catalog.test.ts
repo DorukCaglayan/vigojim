@@ -202,3 +202,31 @@ describe('exercises', () => {
     expect(searchable.find((e) => e.name === 'Overhead Press')?.aliases).toEqual(['Military Press', 'OHP']);
   });
 });
+
+describe('name identity', () => {
+  it('treats case, Turkish letters, spaces and punctuation as the same name', async () => {
+    await createDayLabel(db, 'Göğüs Günü');
+    await expect(createDayLabel(db, 'GÖĞÜS GÜNÜ')).rejects.toThrow(DuplicateNameError);
+    await expect(createDayLabel(db, 'gogus gunu')).rejects.toThrow(DuplicateNameError);
+    await expect(createExercise(db, { name: 'Pullup', muscleGroup: 'Back', equipment: 'bodyweight' })).rejects.toThrow(
+      'Pull-Up',
+    );
+    await expect(createWorkoutType(db, 'STRENGTH')).rejects.toThrow(DuplicateNameError);
+  });
+
+  it('reviving an archived label works across spellings', async () => {
+    const label = await createDayLabel(db, 'Göğüs Günü');
+    await createSession(db, { date: '2026-12-21', dayLabelId: label.id, workoutTypeId: null });
+    await deleteDayLabel(db, label.id);
+    expect(await createDayLabel(db, 'GÖĞÜS GÜNÜ')).toMatchObject({ id: label.id, name: 'Göğüs Günü', archived: false });
+  });
+
+  it('rejects names without a letter or digit', async () => {
+    await expect(createDayLabel(db, ' + ')).rejects.toThrow('letter or digit');
+  });
+
+  it('renaming checks the same identity', async () => {
+    const { legDay } = await createTestLabels(db);
+    await expect(renameDayLabel(db, legDay, 'chest+forearms')).rejects.toThrow(DuplicateNameError);
+  });
+});

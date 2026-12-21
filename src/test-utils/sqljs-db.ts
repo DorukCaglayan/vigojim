@@ -4,7 +4,8 @@ import initSqlJs, { type SqlJsStatic } from 'sql.js';
 
 import { createDayLabel } from '../db/catalog';
 import { initDatabase } from '../db/migrations';
-import type { Db, SqlValue } from '../db/types';
+import { createSerializedDb } from '../db/serialized';
+import type { Db, RawConnection, SqlValue } from '../db/types';
 
 let sqlJs: Promise<SqlJsStatic> | null = null;
 
@@ -16,8 +17,12 @@ function loadSqlJs(): Promise<SqlJsStatic> {
   return sqlJs;
 }
 
-/** In-memory SQLite (sql.js) behind the same `Db` interface the app uses with expo-sqlite. */
-export async function createRawTestDb(): Promise<Db> {
+/** A macrotask between calls, like expo-sqlite's native round trip, so interleavings can actually happen. */
+const hop = () =>
+  new Promise<void>((resolve) => (typeof setImmediate === 'function' ? setImmediate(resolve) : resolve()));
+
+/** In-memory SQLite (sql.js) with expo-sqlite's raw connection surface. */
+export async function createRawConnection(): Promise<RawConnection> {
   const SQL = await loadSqlJs();
   const database = new SQL.Database();
 
@@ -35,30 +40,30 @@ export async function createRawTestDb(): Promise<Db> {
 
   return {
     async execAsync(source) {
+      await hop();
       database.exec(source);
     },
     async runAsync(source, params) {
+      await hop();
       database.run(source, params);
+      const changes = database.getRowsModified();
       const [{ id }] = all<{ id: number }>('SELECT last_insert_rowid() AS id', []);
-      return { lastInsertRowId: id, changes: database.getRowsModified() };
+      return { lastInsertRowId: id, changes };
     },
     async getFirstAsync<T>(source: string, params: SqlValue[]) {
+      await hop();
       return all<T>(source, params)[0] ?? null;
     },
     async getAllAsync<T>(source: string, params: SqlValue[]) {
+      await hop();
       return all<T>(source, params);
     },
-    async withTransactionAsync(task) {
-      database.exec('BEGIN');
-      try {
-        await task();
-        database.exec('COMMIT');
-      } catch (error) {
-        database.exec('ROLLBACK');
-        throw error;
-      }
-    },
   };
+}
+
+/** Serialized like the app's `asDb`, but not migrated. */
+export async function createRawTestDb(): Promise<Db> {
+  return createSerializedDb(await createRawConnection());
 }
 
 /** Migrated and seeded, foreign keys on — same as the app at startup. */

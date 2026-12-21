@@ -66,3 +66,19 @@ describe('isSuspiciousWeight', () => {
     expect(isSuspiciousWeight(0, 20)).toBe(false);
   });
 });
+
+describe('verdict details', () => {
+  it('a bodyweight trade-off reads "different load"', () => {
+    expect(label([0, 12], [2.5, 3])).toEqual({ direction: 'same', arrow: '≈', text: 'different load' });
+  });
+
+  it('keeps a decimal when the percentage would round into the ±2% band', () => {
+    expect(label([100, 6], [105, 5])).toEqual({ direction: 'up', arrow: '↑', text: '+2.1% est. 1RM' });
+  });
+
+  it('rounds gains and losses of the same size the same way', () => {
+    // Volume 400 → 410 is +2.5%, 410 → 400 is −2.4%; 1000 → 975 is −2.5%.
+    expect(label([20, 20], [41, 10]).text).toBe('+3% volume');
+    expect(label([40, 25], [65, 15]).text).toBe('−3% volume');
+  });
+});

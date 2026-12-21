@@ -13,6 +13,7 @@ import {
   findTemplateSession,
   getCalendarMonth,
   getExerciseHistory,
+  getExerciseHistoryWithVerdicts,
   lookupExercise,
   personalBest,
   recentExerciseIds,
@@ -24,13 +25,14 @@ import type { Db } from './types';
 let db: Db;
 let legDay: number;
 let chestDay: number;
+let backDay: number;
 let strength: number;
 let hypertrophy: number;
 let ex: Record<string, number>;
 
 beforeEach(async () => {
   db = await createTestDb();
-  ({ legDay, chestDay } = await createTestLabels(db));
+  ({ legDay, chestDay, backDay } = await createTestLabels(db));
   const types = await listWorkoutTypes(db);
   strength = types.find((t) => t.name === 'Strength')!.id;
   hypertrophy = types.find((t) => t.name === 'Hypertrophy')!.id;
@@ -353,3 +355,43 @@ describe('getCalendarMonth with empty sessions', () => {
     expect(await getCalendarMonth(db, 2026, 12)).toEqual([]);
   });
 });
+
+describe('hidden exercises', () => {
+  it('stay out of "Load last" and the picker sections, but keep their history', async () => {
+    await log('2026-11-30', legDay, strength, [['Romanian Deadlift', expandUniform(3, 8, 80)]]);
+    await log('2026-12-14', legDay, strength, [
+      ['Leg Press', expandUniform(3, 12, 95)],
+      ['Leg Extension', expandUniform(3, 12, 50)],
+    ]);
+    await db.runAsync('UPDATE exercises SET archived = 1 WHERE id IN (?, ?)', [ex['Leg Extension'], ex['Romanian Deadlift']]);
+
+    const template = await findTemplateSession(db, legStrength(), { date: '2026-12-21' });
+    expect(template?.exercises.map((e) => e.exerciseName)).toEqual(['Leg Press']);
+    expect(await findEarlierInScope(db, legStrength(), { date: '2026-12-21' }, '2026-10-26', [])).toHaveLength(1);
+    expect(await getExerciseHistory(db, ex['Leg Extension'])).toHaveLength(1);
+  });
+});
+
+describe('history details', () => {
+  it('a limited page still has a verdict on its oldest row', async () => {
+    await log('2026-12-03', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 87.5, reps: 5 }]]]);
+    await log('2026-12-10', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 90, reps: 6 }]]]);
+    await log('2026-12-17', chestDay, hypertrophy, [['Bench Press', [{ weightKg: 85, reps: 8 }]]]);
+    const page = await getExerciseHistoryWithVerdicts(db, ex['Bench Press'], { limit: 2 });
+    expect(page.map((row) => [row.entry.date, row.comparison?.top.direction])).toEqual([
+      ['2026-12-17', 'same'],
+      ['2026-12-10', 'up'],
+    ]);
+  });
+
+  it('personal best ranks bodyweight sets by reps and ignores 12+ rep sets when it can', async () => {
+    await log('2026-12-01', backDay, null, [['Pull-Up', [{ weightKg: 0, reps: 12 }]]]);
+    await log('2026-12-08', backDay, null, [['Pull-Up', [{ weightKg: 0, reps: 6 }]]]);
+    expect(personalBest(await getExerciseHistory(db, ex['Pull-Up']))?.set).toEqual({ weightKg: 0, reps: 12 });
+
+    await log('2026-12-02', legDay, null, [['Leg Press', [{ weightKg: 100, reps: 20 }]]]);
+    await log('2026-12-09', legDay, null, [['Leg Press', [{ weightKg: 140, reps: 5 }]]]);
+    expect(personalBest(await getExerciseHistory(db, ex['Leg Press']))?.set).toEqual({ weightKg: 140, reps: 5 });
+  });
+});
+

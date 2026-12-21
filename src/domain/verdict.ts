@@ -27,6 +27,7 @@ export function verdictLabel(comparison: SetComparison): VerdictLabel {
     return { direction, arrow: reps > 0 ? '↑' : '↓', text: `${sign(reps)}${Math.abs(reps)} ${unit}` };
   }
 
+  if (metric === 'load') return { direction: 'same', arrow: '≈', text: 'different load' };
   if (direction === 'same') return { direction, arrow: '≈', text: 'same' };
   const arrow = direction === 'up' ? '↑' : '↓';
 
@@ -35,9 +36,12 @@ export function verdictLabel(comparison: SetComparison): VerdictLabel {
     const kg = today.weightKg - last.weightKg;
     return { direction, arrow, text: `${sign(kg)}${formatKg(Math.abs(kg))} kg` };
   }
-  const percent = Math.round(change * 100);
+  // Round the size, not the signed value, so −2.5% and +2.5% read the same. Anything
+  // that would round to 2% or less keeps a decimal, so it never looks like the "same" band.
+  const magnitude = Math.abs(change) * 100;
+  const shown = Math.round(magnitude) <= 2 ? magnitude.toFixed(1) : String(Math.round(magnitude));
   const what = metric === 'e1rm' ? 'est. 1RM' : 'volume';
-  return { direction, arrow, text: `${sign(percent)}${Math.abs(percent)}% ${what}` };
+  return { direction, arrow, text: `${sign(change)}${shown}% ${what}` };
 }
 
 /** "100×5", or "BW×8" for bodyweight exercises with no added weight. */

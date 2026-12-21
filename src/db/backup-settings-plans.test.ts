@@ -176,25 +176,69 @@ describe('plans', () => {
     ]);
   });
 
-  it('cleanup drops old checklists and sessions that never got an exercise', async () => {
-    const kept = await createSession(db, { date: '2026-12-20', dayLabelId: legDay, workoutTypeId: strength });
-    await saveEntry(db, kept.id, ex['Squat'], expandUniform(3, 5, 100));
-    await setPlan(db, kept.id, [ex['Squat'], ex['Leg Press']]);
-    const empty = await createSession(db, { date: '2026-12-20', dayLabelId: legDay, workoutTypeId: strength });
-    await setPlan(db, empty.id, [ex['Squat']]);
-    await db.execAsync("UPDATE sessions SET created_at = '2026-12-20T10:00:00.000Z'");
-    await db.execAsync("UPDATE planned_exercises SET created_at = '2026-12-20T10:00:00.000Z'");
-    const fresh = await createSession(db, { date: '2026-12-19', dayLabelId: legDay, workoutTypeId: strength });
-    await setPlan(db, fresh.id, [ex['Squat']]);
-    await db.runAsync("UPDATE sessions SET created_at = '2026-12-21T09:00:00.000Z' WHERE id = ?", [fresh.id]);
-    await db.runAsync("UPDATE planned_exercises SET created_at = '2026-12-21T09:00:00.000Z' WHERE session_id = ?", [fresh.id]);
+  it('cleanup drops checklists of idle workouts and sessions that never got an exercise', async () => {
+    const finished = await createSession(db, { date: '2026-12-20', dayLabelId: legDay, workoutTypeId: strength });
+    await saveEntry(db, finished.id, ex['Squat'], expandUniform(3, 5, 100));
+    await setPlan(db, finished.id, [ex['Squat'], ex['Leg Press']]);
+    const abandoned = await createSession(db, { date: '2026-12-20', dayLabelId: legDay, workoutTypeId: strength });
+    await setPlan(db, abandoned.id, [ex['Squat']]);
+    await db.execAsync("UPDATE sessions SET updated_at = '2026-12-20T18:00:00.000Z'");
+    // Loaded at 23:30 and still going after midnight.
+    const lateNight = await createSession(db, { date: '2026-12-20', dayLabelId: legDay, workoutTypeId: strength });
+    await setPlan(db, lateNight.id, [ex['Squat'], ex['Leg Press']]);
+    await db.runAsync("UPDATE sessions SET updated_at = '2026-12-20T23:50:00.000Z' WHERE id = ?", [lateNight.id]);
 
-    await cleanupStalePlans(db, '2026-12-20T21:00:00.000Z');
+    const removed = await cleanupStalePlans(db, new Date('2026-12-21T00:30:00.000Z'));
 
-    expect(await getPlan(db, kept.id)).toEqual([]);
-    expect((await getSession(db, kept.id)).entries).toHaveLength(1);
-    expect((await listSessionsOnDate(db, '2026-12-20')).map((s) => s.id)).toEqual([kept.id]);
-    // Created "today" for a past date: kept.
-    expect(await getPlan(db, fresh.id)).toHaveLength(1);
+    expect(removed).toEqual([abandoned.id]);
+    expect(await getPlan(db, finished.id)).toEqual([]);
+    expect((await getSession(db, finished.id)).entries).toHaveLength(1);
+    expect(await getPlan(db, lateNight.id)).toHaveLength(2);
+    expect((await listSessionsOnDate(db, '2026-12-20')).map((s) => s.id)).toEqual([finished.id, lateNight.id]);
+  });
+
+  it('checklist activity keeps the workout alive', async () => {
+    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: strength });
+    await db.runAsync("UPDATE sessions SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id = ?", [session.id]);
+    await setPlan(db, session.id, [ex['Squat']]);
+    const row = await db.getFirstAsync<{ updated_at: string }>('SELECT updated_at FROM sessions WHERE id = ?', [
+      session.id,
+    ]);
+    expect(row!.updated_at > '2000-01-01T00:00:00.000Z').toBe(true);
+  });
+
+  it('leaves out exercises hidden after the checklist was made', async () => {
+    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: strength });
+    await setPlan(db, session.id, [ex['Squat'], ex['Leg Extension']]);
+    await db.runAsync('UPDATE exercises SET archived = 1 WHERE id = ?', [ex['Leg Extension']]);
+    expect((await getPlan(db, session.id)).map((p) => p.exerciseName)).toEqual(['Squat']);
   });
 });
+
+describe('backup restore details', () => {
+  it('rebuilds name keys, so duplicates are still caught after a restore', async () => {
+    await createExercise(db, { name: 'Pendulum Squat', muscleGroup: 'Quads', equipment: 'machine' });
+    const backup = await createBackup(db, new Date('2026-12-21T18:40:00Z'));
+    const other = await createTestDb();
+    await restoreBackup(other, parseBackup(serializeBackup(backup)));
+    await expect(createExercise(other, { name: 'pendulum-squat', muscleGroup: 'Quads', equipment: 'machine' })).rejects.toThrow(
+      'already exists',
+    );
+  });
+
+  it('restores large histories (multi-row inserts)', async () => {
+    const session = await createSession(db, { date: '2026-12-21', dayLabelId: legDay, workoutTypeId: strength });
+    const backup = await createBackup(db, new Date('2026-12-21T18:40:00Z'));
+    const entryRows = PRESET_SAMPLE.map((name, i) => ({ id: 1000 + i, session_id: session.id, exercise_id: ex[name], position: i }));
+    backup.tables.entries.push(...entryRows);
+    for (const entry of entryRows) {
+      for (let position = 1; position <= 30; position++) {
+        backup.tables.sets.push({ id: entry.id * 100 + position, entry_id: entry.id, position, weight_kg: 50, reps: 10 });
+      }
+    }
+    await restoreBackup(db, backup);
+    expect(summarizeBackup(await createBackup(db, new Date())).sets).toBe(entryRows.length * 30);
+  });
+});
+
+const PRESET_SAMPLE = ['Squat', 'Leg Press', 'Bench Press', 'Deadlift', 'Pull-Up', 'Lat Pulldown', 'Barbell Row', 'Overhead Press', 'Hammer Curl', 'Leg Extension'];

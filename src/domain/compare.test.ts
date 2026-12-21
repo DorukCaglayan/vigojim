@@ -96,8 +96,8 @@ describe('compareSets', () => {
     expect(compareSets({ weightKg: 95, reps: 12 }, { weightKg: 100, reps: 11 }).metric).toBe('e1rm');
   });
 
-  it('bodyweight (0 kg) to weighted is up with no percentage', () => {
-    expect(compareSets({ weightKg: 0, reps: 10 }, { weightKg: 10, reps: 8 })).toMatchObject({
+  it('bodyweight (0 kg) to weighted at the same reps is up with no percentage', () => {
+    expect(compareSets({ weightKg: 0, reps: 10 }, { weightKg: 10, reps: 10 })).toMatchObject({
       direction: 'up',
       change: null,
     });
@@ -150,5 +150,25 @@ describe('compareEntries', () => {
 
   it('totalVolume sums kg × reps', () => {
     expect(totalVolume([{ weightKg: 90, reps: 6 }, { weightKg: 85, reps: 8 }])).toBe(1220);
+  });
+});
+
+describe('bodyweight sets (0 kg)', () => {
+  it('adding weight at the same reps is up', () => {
+    expect(compareSets({ weightKg: 0, reps: 8 }, { weightKg: 2.5, reps: 8 }).direction).toBe('up');
+  });
+
+  it('a trade-off against a bodyweight set has no verdict instead of a fake percentage', () => {
+    expect(compareSets({ weightKg: 0, reps: 12 }, { weightKg: 2.5, reps: 3 })).toMatchObject({
+      metric: 'load',
+      direction: 'same',
+      change: null,
+    });
+    expect(compareSets({ weightKg: 5, reps: 8 }, { weightKg: 0, reps: 12 }).metric).toBe('load');
+    expect(compareSets({ weightKg: 10, reps: 5 }, { weightKg: 0, reps: 20 }).metric).toBe('load');
+  });
+
+  it('dropping the weight and doing fewer reps is still down', () => {
+    expect(compareSets({ weightKg: 5, reps: 8 }, { weightKg: 0, reps: 6 }).direction).toBe('down');
   });
 });

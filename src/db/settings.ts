@@ -38,8 +38,10 @@ export async function getStepSizes(db: Db): Promise<Record<Equipment, number>> {
 
 export async function setStepSize(db: Db, equipment: Equipment, stepKg: number): Promise<void> {
   if (!(stepKg > 0)) throw new Error('Step size must be above 0 kg.');
-  const saved = await getSetting<Partial<Record<Equipment, number>>>(db, SETTING_KEYS.stepSizes, {});
-  await setSetting(db, SETTING_KEYS.stepSizes, { ...saved, [equipment]: stepKg });
+  await db.withTransactionAsync(async (tx) => {
+    const saved = await getSetting<Partial<Record<Equipment, number>>>(tx, SETTING_KEYS.stepSizes, {});
+    await setSetting(tx, SETTING_KEYS.stepSizes, { ...saved, [equipment]: stepKg });
+  });
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;

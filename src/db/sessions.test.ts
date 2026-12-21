@@ -2,6 +2,7 @@ import { InvalidSetsError, expandUniform } from '../domain/sets';
 import { createTestDb, createTestLabels } from '../test-utils/sqljs-db';
 import { listExercises, listWorkoutTypes } from './catalog';
 import { NotFoundError } from './errors';
+import { getPlan, setPlan, setPlanItemSkipped } from './plans';
 import {
   createSession,
   deleteEntry,
@@ -200,5 +201,58 @@ describe('lastActivity', () => {
     await saveEntry(db, session.id, ex['Squat'], expandUniform(3, 5, 100));
     const row = await db.getFirstAsync<{ updated_at: string }>('SELECT updated_at FROM sessions WHERE id = ?', [session.id]);
     expect(row!.updated_at > '2000-01-01T00:00:00.000Z').toBe(true);
+  });
+});
+
+describe('faithful undo', () => {
+  it('restoreEntry appends to the exercise if it was logged again before Undo', async () => {
+    const session = await newSession();
+    const squat = await saveEntry(db, session.id, ex['Squat'], expandUniform(2, 5, 100));
+    const snapshot = await deleteEntry(db, squat);
+    await saveEntry(db, session.id, ex['Squat'], [{ weightKg: 90, reps: 5 }]);
+
+    await restoreEntry(db, snapshot);
+    expect((await getSession(db, session.id)).entries[0].sets).toEqual([
+      { weightKg: 90, reps: 5 },
+      { weightKg: 100, reps: 5 },
+      { weightKg: 100, reps: 5 },
+    ]);
+  });
+
+  it('restoreEntry into a deleted session fails cleanly', async () => {
+    const session = await newSession();
+    const squat = await saveEntry(db, session.id, ex['Squat'], expandUniform(2, 5, 100));
+    const snapshot = await deleteEntry(db, squat);
+    await deleteSession(db, session.id);
+    await expect(restoreEntry(db, snapshot)).rejects.toThrow(NotFoundError);
+  });
+
+  it('restoreSession keeps the id, so same-day order and "last time" do not change', async () => {
+    const morning = await newSession();
+    await saveEntry(db, morning.id, ex['Leg Press'], expandUniform(3, 10, 100));
+    const evening = await newSession();
+    await saveEntry(db, evening.id, ex['Leg Press'], expandUniform(3, 12, 100));
+
+    const snapshot = await deleteSession(db, morning.id);
+    expect(await restoreSession(db, snapshot)).toBe(morning.id);
+    expect((await listSessionsOnDate(db, '2026-12-21')).map((s) => s.id)).toEqual([morning.id, evening.id]);
+  });
+
+  it('restoreSession brings back the checklist with skipped items', async () => {
+    const session = await newSession();
+    await setPlan(db, session.id, [ex['Squat'], ex['Leg Press'], ex['Leg Extension']]);
+    await setPlanItemSkipped(db, session.id, ex['Leg Extension'], true);
+    await saveEntry(db, session.id, ex['Squat'], expandUniform(3, 5, 100));
+    const before = await getPlan(db, session.id);
+
+    await restoreSession(db, await deleteSession(db, session.id));
+    expect(await getPlan(db, session.id)).toEqual(before);
+  });
+
+  it('ids of deleted sessions are never handed out again', async () => {
+    const first = await newSession();
+    await deleteSession(db, first.id);
+    const second = await newSession();
+    expect(second.id).not.toBe(first.id);
   });
 });

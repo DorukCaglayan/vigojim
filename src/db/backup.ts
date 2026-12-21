@@ -1,4 +1,5 @@
 import { toLocalDate } from '../domain/dates';
+import { nameKey } from '../domain/text';
 import { SCHEMA_VERSION } from './migrations';
 import type { Db, SqlValue } from './types';
 
@@ -45,11 +46,17 @@ export function backupFileName(date: Date, kind: 'backup' | 'before-restore' = '
   return `vigojim-${kind}-${toLocalDate(date)}.json`;
 }
 
+/** `name_key` is derived from `name`, so it is not stored in the file but rebuilt on restore. */
+const DERIVED_NAME_KEY: ReadonlySet<TableName> = new Set(['day_labels', 'workout_types', 'exercises']);
+
+/** Reads every table in one transaction, so the file is a consistent snapshot. */
 export async function createBackup(db: Db, now: Date): Promise<Backup> {
   const tables = {} as Record<TableName, BackupRow[]>;
-  for (const table of TABLE_NAMES) {
-    tables[table] = await db.getAllAsync<BackupRow>(`SELECT ${TABLES[table].join(', ')} FROM ${table}`, []);
-  }
+  await db.withTransactionAsync(async (tx) => {
+    for (const table of TABLE_NAMES) {
+      tables[table] = await tx.getAllAsync<BackupRow>(`SELECT ${TABLES[table].join(', ')} FROM ${table}`, []);
+    }
+  });
   return {
     format: BACKUP_FORMAT,
     formatVersion: BACKUP_FORMAT_VERSION,
@@ -128,19 +135,28 @@ export function summarizeBackup(backup: Backup): { exportedAt: string; workouts:
  * current data first ("vigojim-before-restore-…").
  */
 export async function restoreBackup(db: Db, backup: Backup): Promise<void> {
-  await db.withTransactionAsync(async () => {
+  await db.withTransactionAsync(async (tx) => {
     for (const table of [...TABLE_NAMES].reverse()) {
-      await db.runAsync(`DELETE FROM ${table}`, []);
+      await tx.runAsync(`DELETE FROM ${table}`, []);
     }
     for (const table of TABLE_NAMES) {
-      const columns = TABLES[table];
-      const sql = `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`;
-      for (const row of backup.tables[table]) {
-        await db.runAsync(
-          sql,
-          columns.map((column) => row[column] ?? null),
-        );
+      const derived = DERIVED_NAME_KEY.has(table);
+      const columns: string[] = [...TABLES[table], ...(derived ? ['name_key'] : [])];
+      const values = (row: BackupRow): SqlValue[] => [
+        ...TABLES[table].map((column) => row[column] ?? null),
+        ...(derived ? [nameKey(String(row.name ?? ''))] : []),
+      ];
+      // Many rows per INSERT: a multi-year restore is a few hundred statements, not tens of thousands.
+      const perStatement = Math.floor(MAX_PARAMS / columns.length);
+      const rows = backup.tables[table];
+      for (let i = 0; i < rows.length; i += perStatement) {
+        const chunk = rows.slice(i, i + perStatement);
+        const placeholders = chunk.map(() => `(${columns.map(() => '?').join(', ')})`).join(', ');
+        await tx.runAsync(`INSERT INTO ${table} (${columns.join(', ')}) VALUES ${placeholders}`, chunk.flatMap(values));
       }
     }
   });
 }
+
+/** SQLite's historical bound-parameter limit; newer builds allow more. */
+const MAX_PARAMS = 999;
