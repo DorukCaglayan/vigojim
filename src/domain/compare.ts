@@ -65,7 +65,9 @@ export function topSet(sets: readonly SetData[]): SetData | null {
 
 /**
  * Same weight → compare reps.
- * Different weight → Epley e1RM, or set volume when either set is above 12 reps.
+ * Heavier with at least as many reps → always up; lighter with no more reps → always down,
+ * even inside the ±2% band (150×5 → 152.5×5 is "+2.5 kg", not "≈ same").
+ * Otherwise (a weight/reps trade-off) → Epley e1RM, or set volume when either set is above 12 reps.
  */
 export function compareSets(last: SetData, today: SetData): SetComparison {
   if (sameWeight(last.weightKg, today.weightKg)) {
@@ -85,7 +87,10 @@ export function compareSets(last: SetData, today: SetData): SetComparison {
   const measure = useE1RM ? epley1RM : setVolume;
   const lastValue = measure(last);
   const todayValue = measure(today);
-  const { direction, change } = relative(lastValue, todayValue);
+  const { direction: banded, change } = relative(lastValue, todayValue);
+  const heavier = today.weightKg > last.weightKg;
+  const direction: Direction =
+    heavier && today.reps >= last.reps ? 'up' : !heavier && today.reps <= last.reps ? 'down' : banded;
   return { direction, metric: useE1RM ? 'e1rm' : 'volume', last, today, lastValue, todayValue, change };
 }
 

@@ -31,7 +31,7 @@ export function verdictLabel(comparison: SetComparison): VerdictLabel {
   const arrow = direction === 'up' ? '↑' : '↓';
 
   // Same reps (or nothing to take a percentage of): the weight change says it best.
-  if (change === null || (metric === 'e1rm' && last.reps === today.reps)) {
+  if (change === null || last.reps === today.reps) {
     const kg = today.weightKg - last.weightKg;
     return { direction, arrow, text: `${sign(kg)}${formatKg(Math.abs(kg))} kg` };
   }

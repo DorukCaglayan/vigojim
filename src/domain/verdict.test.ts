@@ -17,6 +17,12 @@ describe('verdictLabel', () => {
     expect(label([90, 6], [87.5, 6]).text).toBe('−2.5 kg');
   });
 
+  it('a small jump at the same reps is "+2.5 kg", not "≈ same"', () => {
+    expect(label([150, 5], [152.5, 5])).toEqual({ direction: 'up', arrow: '↑', text: '+2.5 kg' });
+    expect(label([152.5, 5], [150, 5])).toEqual({ direction: 'down', arrow: '↓', text: '−2.5 kg' });
+    expect(label([100, 15], [101, 15])).toEqual({ direction: 'up', arrow: '↑', text: '+1 kg' });
+  });
+
   it('different weight and reps: percent of estimated 1RM', () => {
     expect(label([80, 8], [85, 7])).toEqual({ direction: 'up', arrow: '↑', text: '+3% est. 1RM' });
   });

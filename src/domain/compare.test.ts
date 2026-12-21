@@ -46,12 +46,36 @@ describe('compareSets', () => {
     expect(compareSets({ weightKg: 90, reps: 6 }, { weightKg: 80, reps: 6 }).direction).toBe('down');
   });
 
-  it('treats exactly ±2% as same and just over as a change', () => {
-    // 1 rep: e1RM is proportional to weight, so 100 → 102 is exactly +2%.
-    expect(compareSets({ weightKg: 100, reps: 1 }, { weightKg: 102, reps: 1 }).direction).toBe('same');
-    expect(compareSets({ weightKg: 100, reps: 1 }, { weightKg: 98, reps: 1 }).direction).toBe('same');
-    expect(compareSets({ weightKg: 100, reps: 1 }, { weightKg: 102.5, reps: 1 }).direction).toBe('up');
-    expect(compareSets({ weightKg: 100, reps: 1 }, { weightKg: 97.5, reps: 1 }).direction).toBe('down');
+  it('heavier with the same or more reps is always up, even inside the ±2% band', () => {
+    // e1RM says +1.7% here, which alone would be "≈ same".
+    expect(compareSets({ weightKg: 150, reps: 5 }, { weightKg: 152.5, reps: 5 })).toMatchObject({
+      metric: 'e1rm',
+      direction: 'up',
+    });
+    expect(compareSets({ weightKg: 150, reps: 5 }, { weightKg: 151, reps: 6 }).direction).toBe('up');
+    expect(compareSets({ weightKg: 100, reps: 15 }, { weightKg: 101, reps: 15 })).toMatchObject({
+      metric: 'volume',
+      direction: 'up',
+    });
+  });
+
+  it('lighter with the same or fewer reps is always down', () => {
+    expect(compareSets({ weightKg: 152.5, reps: 5 }, { weightKg: 150, reps: 5 }).direction).toBe('down');
+    expect(compareSets({ weightKg: 151, reps: 6 }, { weightKg: 150, reps: 5 }).direction).toBe('down');
+  });
+
+  it('a weight/reps trade-off uses the ±2% band (inclusive)', () => {
+    // +1.3% e1RM: heavier but one rep fewer.
+    expect(compareSets({ weightKg: 100, reps: 8 }, { weightKg: 104, reps: 7 }).direction).toBe('same');
+    // +2.2% e1RM.
+    expect(compareSets({ weightKg: 100, reps: 8 }, { weightKg: 105, reps: 7 }).direction).toBe('up');
+    // −5.3% e1RM: lighter but two reps more.
+    expect(compareSets({ weightKg: 100, reps: 8 }, { weightKg: 90, reps: 10 }).direction).toBe('down');
+    // Volume 1000 → 1020 is exactly +2%.
+    expect(compareSets({ weightKg: 40, reps: 25 }, { weightKg: 60, reps: 17 })).toMatchObject({
+      metric: 'volume',
+      direction: 'same',
+    });
   });
 
   it('switches to set volume when either set is above 12 reps', () => {
