@@ -1,0 +1,20 @@
+# Notes (kept local only)
+*.md
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dependencies
+node_modules/
+
+# Env and secrets
+.env
+.env*.local
+
+# Apple signing credentials
+*.p8
+*.p12
+*.key
+*.mobileprovision
+credentials.json
