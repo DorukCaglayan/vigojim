@@ -1,20 +1,48 @@
 # Notes (kept local only)
 *.md
 
-# OS
-.DS_Store
-Thumbs.db
-
-# Dependencies
+# dependencies
 node_modules/
 
-# Env and secrets
-.env
-.env*.local
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
 
-# Apple signing credentials
+# Native
+.kotlin/
+*.orig.*
+*.jks
 *.p8
 *.p12
 *.key
 *.mobileprovision
 credentials.json
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# OS
+.DS_Store
+Thumbs.db
+*.pem
+
+# local env files
+.env
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+# test coverage
+coverage/
+
+# generated native folders
+/ios
+/android

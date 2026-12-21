@@ -1,0 +1,68 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import initSqlJs, { type SqlJsStatic } from 'sql.js';
+
+import { initDatabase } from '../db/migrations';
+import type { Db, SqlValue } from '../db/types';
+
+let sqlJs: Promise<SqlJsStatic> | null = null;
+
+function loadSqlJs(): Promise<SqlJsStatic> {
+  if (!sqlJs) {
+    const wasm = readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm'));
+    sqlJs = initSqlJs({ wasmBinary: wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) });
+  }
+  return sqlJs;
+}
+
+/** In-memory SQLite (sql.js) behind the same `Db` interface the app uses with expo-sqlite. */
+export async function createRawTestDb(): Promise<Db> {
+  const SQL = await loadSqlJs();
+  const database = new SQL.Database();
+
+  const all = <T>(source: string, params: SqlValue[]): T[] => {
+    const statement = database.prepare(source);
+    try {
+      statement.bind(params);
+      const rows: T[] = [];
+      while (statement.step()) rows.push(statement.getAsObject() as T);
+      return rows;
+    } finally {
+      statement.free();
+    }
+  };
+
+  return {
+    async execAsync(source) {
+      database.exec(source);
+    },
+    async runAsync(source, params) {
+      database.run(source, params);
+      const [{ id }] = all<{ id: number }>('SELECT last_insert_rowid() AS id', []);
+      return { lastInsertRowId: id, changes: database.getRowsModified() };
+    },
+    async getFirstAsync<T>(source: string, params: SqlValue[]) {
+      return all<T>(source, params)[0] ?? null;
+    },
+    async getAllAsync<T>(source: string, params: SqlValue[]) {
+      return all<T>(source, params);
+    },
+    async withTransactionAsync(task) {
+      database.exec('BEGIN');
+      try {
+        await task();
+        database.exec('COMMIT');
+      } catch (error) {
+        database.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+}
+
+/** Migrated and seeded, foreign keys on — same as the app at startup. */
+export async function createTestDb(): Promise<Db> {
+  const db = await createRawTestDb();
+  await initDatabase(db);
+  return db;
+}
